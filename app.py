@@ -346,7 +346,7 @@ def get_key():
 AF_KEY = get_key()
 
 # ── CSS ──
-st.markdown("""
+st.html("""
 <style>
 @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;600;800&family=JetBrains+Mono:wght@400;700&display=swap');
 .stApp { background: radial-gradient(1200px 600px at 20% 0%, #0f1a2e 0%, #050505 55%) fixed; color:#fff; font-family:'Inter',sans-serif; }
@@ -403,7 +403,7 @@ h1, h2, h3 { font-family:'Inter',sans-serif; letter-spacing:-0.02em; }
 .kpi .value { font-size:1.35rem; font-weight:800; margin-top:2px; }
 .stButton > button { border-radius:999px !important; font-weight:700 !important; }
 </style>
-""", unsafe_allow_html=True)
+""")
 
 class ApiError(Exception):
     pass
@@ -517,7 +517,7 @@ n_picks = sum(1 for _, r in analyzed if r["pick"])
 n_strong = sum(1 for _, r in analyzed if r["pick"] and r["pick"]["strong"])
 avg_xg = (sum(r["lh"] + r["la"] for _, r in analyzed) / max(len(analyzed), 1)) if analyzed else 0
 
-st.markdown(f"""
+st.html(f"""
 <div class="hero">
   <div>
     <h1>⚽ Donny <span style="color:#00e676">v6.0</span></h1>
@@ -525,15 +525,15 @@ st.markdown(f"""
   </div>
   <div class="hero-badge">✦ {n_picks} PICK · {n_strong} FORTI</div>
 </div>
-""", unsafe_allow_html=True)
+""")
 
 c1, c2, c3, c4 = st.columns(4)
-with c1: st.markdown(f'<div class="kpi"><div class="label">Partite in programma</div><div class="value">{len(fixtures[:12])}</div></div>', unsafe_allow_html=True)
-with c2: st.markdown(f'<div class="kpi"><div class="label">Pick trovati</div><div class="value">{n_picks} / {len(analyzed)}</div></div>', unsafe_allow_html=True)
-with c3: st.markdown(f'<div class="kpi"><div class="label">Gol attesi medi</div><div class="value">{avg_xg:.2f}</div></div>', unsafe_allow_html=True)
-with c4: st.markdown(f'<div class="kpi"><div class="label">Partite usate modello</div><div class="value">{len(results)}</div></div>', unsafe_allow_html=True)
+with c1: st.html(f'<div class="kpi"><div class="label">Partite in programma</div><div class="value">{len(fixtures[:12])}</div></div>')
+with c2: st.html(f'<div class="kpi"><div class="label">Pick trovati</div><div class="value">{n_picks} / {len(analyzed)}</div></div>')
+with c3: st.html(f'<div class="kpi"><div class="label">Gol attesi medi</div><div class="value">{avg_xg:.2f}</div></div>')
+with c4: st.html(f'<div class="kpi"><div class="label">Partite usate modello</div><div class="value">{len(results)}</div></div>')
 
-st.markdown(f'<div class="pill-row"><span class="pill">🎯 18 mercati: 1X2 · Over/Under 1.5 / 2.5 / 3.5 / 4.5 · GG/NG · Combo</span><span class="pill">📊 KL invece di lift</span><span class="pill">🏠 Rating casa / trasferta separati</span></div>', unsafe_allow_html=True)
+st.html(f'<div class="pill-row"><span class="pill">🎯 18 mercati: 1X2 · Over/Under 1.5 / 2.5 / 3.5 / 4.5 · GG/NG · Combo</span><span class="pill">📊 KL invece di lift</span><span class="pill">🏠 Rating casa / trasferta separati</span></div>')
 
 if not fixtures:
     st.info("Nessuna partita in programma trovata.")
@@ -590,7 +590,10 @@ for f, res in analyzed:
     </div>
     """)
 cards_html.append('</div>')
-st.markdown("".join(cards_html), unsafe_allow_html=True)
+# FIX: st.html invece di st.markdown, così l'indentazione non diventa blocco di codice
+import textwrap
+_cards_html = "\n".join(textwrap.dedent(c).strip() for c in cards_html)
+st.html(_cards_html)
 
 with st.expander("Come leggere il suggerimento"):
     st.markdown(
@@ -603,4 +606,4 @@ with st.expander("Come leggere il suggerimento"):
         "- **NO BET**: nessun mercato ha un vantaggio sufficiente (o ci sono pochi dati sulle squadre)."
     )
 
-st.markdown('<div class="disclaimer">MODELLO STATISTICO. NESSUNA GARANZIA DI VINCITA. Donny è uno strumento di analisi, non un consiglio di gioco.<br>V6.0 · Dixon-Coles · Rating casa/trasferta separati · KL pick</div>', unsafe_allow_html=True)
+st.html('<div class="disclaimer">MODELLO STATISTICO. NESSUNA GARANZIA DI VINCITA. Donny è uno strumento di analisi, non un consiglio di gioco.<br>V6.0 · Dixon-Coles · Rating casa/trasferta separati · KL pick</div>')
