@@ -549,7 +549,7 @@ st.html(f"""
   </div>
   <div class="hero-badge">✦ {n_picks} PICK · {n_strong} FORTI</div>
 </div>
-""", unsafe_allow_html=True)
+""")
 
 c1, c2, c3, c4 = st.columns(4)
 with c1: st.html(f'<div class="kpi"><div class="label">Partite in programma</div><div class="value">{len(fixtures[:12])}</div></div>')
