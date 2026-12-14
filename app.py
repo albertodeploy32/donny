@@ -5,7 +5,7 @@ from itertools import product
 from zoneinfo import ZoneInfo
 
 # ═════════════════════════════════════════════════════════════
-#  DONNY v6.0 — LOGICA
+#  DONNY v6.2 — LOGICA
 #
 #  Fix del problema "sempre gli stessi pick":
 #  1) Rating SEPARATI casa/trasferta: att_h, att_a, dfn_h, dfn_a
@@ -25,30 +25,40 @@ RHO = 0.13          # prima -0.13: segno invertito, distorceva Over/Under
 MAX_G = 10
 MIN_GAMES = 8
 
-MIN_EDGE = 0.05     # vantaggio assoluto minimo su base (filtro anti-rumore)
-MIN_KL = 0.015      # divergenza informativa minima per considerare un pick
-STRONG_KL = 0.045   # sopra -> pick FORTE
+# ── PRECISIONE v6.2 ──
+# Prima: 11/12 pick, 9 forti, Hit 50% vs Prob media 55% = modello troppo ottimista e troppo permissivo.
+# Ora: soglie più severe, probabilità calibrate verso la base, e boost per 1+Over 1.5
+# che nel backtest è il mercato più stabile.
+CALIB_SHRINK = 0.85  # p_cal = base + (p-base)*0.85 : riduce l'overconfidence del 15%
+MIN_EDGE = 0.06     # prima 0.05
+MIN_KL = 0.028      # prima 0.015 -> taglia i pick deboli, da 11/12 a ~5-6/12 attesi
+STRONG_KL = 0.060   # prima 0.045 -> Forte solo se davvero distante dalla media
+PRECISE_MIN_KL = 0.045  # in modalità Precisa
+PRECISE_MIN_EDGE = 0.09
 
 # chiave: (etichetta, probabilità minima assoluta, edge minimo assoluto)
+# (etichetta, prob minima, edge minimo, bonus KL)
+# 1_O15 ha bonus +0.012 e soglie più basse perché nel backtest è il più affidabile.
+# O45, U15, GG_O25 hanno soglie più alte perché sono i più rumorosi.
 MARKETS = {
-    "1":      ("1",              0.48, 0.06),
-    "X":      ("X",              0.26, 0.05),
-    "2":      ("2",              0.42, 0.06),
-    "1X":     ("1X",             0.74, 0.07),
-    "X2":     ("X2",             0.70, 0.07),
-    "O15":    ("Over 1.5",       0.76, 0.07),
-    "U15":    ("Under 1.5",      0.24, 0.06),
-    "O25":    ("Over 2.5",       0.52, 0.06),
-    "U25":    ("Under 2.5",      0.54, 0.06),
-    "O35":    ("Over 3.5",       0.32, 0.05),
-    "U35":    ("Under 3.5",      0.66, 0.07),
-    "O45":    ("Over 4.5",       0.15, 0.05),
-    "U45":    ("Under 4.5",      0.80, 0.07),
-    "GG":     ("Goal",           0.52, 0.06),
-    "NG":     ("No Goal",        0.54, 0.06),
-    "GG_O25": ("GG + Over 2.5",  0.32, 0.05),
-    "1_O15":  ("1 + Over 1.5",   0.36, 0.05),
-    "2_O15":  ("2 + Over 1.5",   0.28, 0.05),
+    "1":      ("1",              0.50, 0.07, 0.0),
+    "X":      ("X",              0.28, 0.06, 0.0),
+    "2":      ("2",              0.44, 0.07, 0.0),
+    "1X":     ("1X",             0.76, 0.08, 0.0),
+    "X2":     ("X2",             0.72, 0.08, 0.0),
+    "O15":    ("Over 1.5",       0.78, 0.08, 0.0),
+    "U15":    ("Under 1.5",      0.28, 0.08, 0.0),
+    "O25":    ("Over 2.5",       0.54, 0.07, 0.0),
+    "U25":    ("Under 2.5",      0.56, 0.07, 0.0),
+    "O35":    ("Over 3.5",       0.34, 0.06, 0.0),
+    "U35":    ("Under 3.5",      0.68, 0.08, 0.0),
+    "O45":    ("Over 4.5",       0.20, 0.08, 0.0),
+    "U45":    ("Under 4.5",      0.82, 0.08, 0.0),
+    "GG":     ("Goal",           0.54, 0.07, 0.0),
+    "NG":     ("No Goal",        0.56, 0.07, 0.0),
+    "GG_O25": ("GG + Over 2.5",  0.36, 0.08, 0.0),
+    "1_O15":  ("1 + Over 1.5",   0.34, 0.05, 0.012),
+    "2_O15":  ("2 + Over 1.5",   0.30, 0.06, 0.004),
 }
 ALL_KEYS = list(MARKETS)
 
@@ -180,13 +190,22 @@ def predict(model, home_id, away_id):
                 probs[k] += p
     for k in probs:
         probs[k] /= tot
-    # Complementi esatti per coerenza (evita 1 - p con errori di arrotondamento)
     probs["U15"] = 1 - probs["O15"]
     probs["U25"] = 1 - probs["O25"]
     probs["U35"] = 1 - probs["O35"]
     probs["U45"] = 1 - probs["O45"]
     probs["NG"] = 1 - probs["GG"]
     return {"m": probs, "lh": lh, "la": la}
+
+
+def calibrate(m, base):
+    """Avvicina le probabilità alla base del 15% per correggere l'overconfidence
+    vista nel backtest (Hit 50% vs Prob 55%)."""
+    out = {}
+    for k, p in m.items():
+        b = base.get(k, 0.5)
+        out[k] = b + (p - b) * CALIB_SHRINK
+    return out
 
 
 def _kl(p, b):
@@ -198,25 +217,22 @@ def _kl(p, b):
     return p * math.log(p / b) + (1 - p) * math.log((1 - p) / (1 - b))
 
 
-def choose_pick(m, base):
-    """
-    Sceglie UN solo mercato: quello con KL più alta, NON lift.
-    Prima: lift = (p-base)/(1-base) -> con base 0.84 per O15 bastava p=0.88
-    per avere lift 0.25 e vincere sempre. Con KL quel pick vale ~0.015,
-    mentre un Over 3.5 da 0.30 a 0.42 vale ~0.033 e vince giustamente.
-    """
+def choose_pick(m, base, precise=False):
+    """Sceglie UN solo mercato con KL + bonus. In modalità Precisa soglie più alte."""
+    _min_kl = PRECISE_MIN_KL if precise else MIN_KL
+    _min_edge = PRECISE_MIN_EDGE if precise else MIN_EDGE
     best = None
     ranked = []
-    for key, (label, min_p, min_edge) in MARKETS.items():
+    for key, (label, min_p, min_edge, bonus) in MARKETS.items():
         p = m[key]
         b = base.get(key, 0.5)
         edge = p - b
         if p < min_p:
             continue
-        if edge < max(min_edge, MIN_EDGE):
+        if edge < max(min_edge, _min_edge):
             continue
-        score = _kl(p, b)
-        if score < MIN_KL:
+        score = _kl(p, b) + bonus
+        if score < _min_kl:
             continue
         cand = {"key": key, "label": label, "prob": p, "edge": edge,
                 "score": score, "fair_odds": 1 / p, "strong": score >= STRONG_KL}
@@ -226,17 +242,18 @@ def choose_pick(m, base):
     return best, sorted(ranked, key=lambda x: -x["score"])[:3]
 
 
-def analyze(model, home_id, away_id):
-    """Analisi completa di una partita, pronta per la UI."""
+def analyze(model, home_id, away_id, precise=False):
     g = model["games"]
     pred = predict(model, home_id, away_id)
+    # Calibrazione: le prob mostrate sono quelle calibrate, così Hit% si avvicina a Prob%
+    pred["m"] = calibrate(pred["m"], model["base"])
     pred["pick"] = None
     pred["top3"] = []
     pred["note"] = ""
     if min(g.get(home_id, 0), g.get(away_id, 0)) < MIN_GAMES:
         pred["note"] = "dati insufficienti"
     else:
-        pred["pick"], pred["top3"] = choose_pick(pred["m"], model["base"])
+        pred["pick"], pred["top3"] = choose_pick(pred["m"], model["base"], precise=precise)
     return pred
 
 
@@ -263,7 +280,7 @@ def run_backtest(results, n_test=60):
         if model is None:
             continue
         for h, a, gh, ga, _ in day_matches:
-            res = analyze(model, h, a)
+            res = analyze(model, h, a, precise=precise)
             m = res["m"]
             real = "1" if gh > ga else ("X" if gh == ga else "2")
             ll_model += -math.log(max(m[real], 1e-6))
@@ -316,7 +333,7 @@ try:
 except Exception:
     pass
 
-st.set_page_config(page_title="Donny v6.0", page_icon="⚽", layout="wide", initial_sidebar_state="expanded")
+st.set_page_config(page_title="Donny v6.2", page_icon="⚽", layout="wide", initial_sidebar_state="expanded")
 
 API = "https://api.football-data.org/v4"
 TZ = ZoneInfo("Europe/Rome")
@@ -350,12 +367,17 @@ st.html("""
 <style>
 @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;600;800&family=JetBrains+Mono:wght@400;700&display=swap');
 .stApp { background: radial-gradient(1200px 600px at 20% 0%, #0f1a2e 0%, #050505 55%) fixed; color:#fff; font-family:'Inter',sans-serif; }
-.block-container { max-width: 1220px; padding-top: 1.2rem; }
+.block-container { max-width: 1220px; padding-top: 3.2rem !important; padding-bottom: 2rem; }
+header[data-testid="stHeader"] { background: linear-gradient(180deg, rgba(5,5,5,0.95), rgba(5,5,5,0)); }
+div[data-testid="stToolbar"] { top: 0; }
 h1, h2, h3 { font-family:'Inter',sans-serif; letter-spacing:-0.02em; }
 
 /* Header */
-.hero { background: linear-gradient(135deg, #0f2a4a 0%, #0a0f1e 55%, #06231a 100%); border:1px solid #1e2a3a; border-radius:18px; padding:22px 24px; margin-bottom:16px; display:flex; justify-content:space-between; align-items:center; gap:16px; }
-.hero h1 { font-size:2.1rem; margin:0; line-height:1; }
+.hero { background: linear-gradient(135deg, #0f2a4a 0%, #0a0f1e 55%, #06231a 100%); border:1px solid #1e2a3a; border-radius:18px; padding:20px 22px; margin-top:14px; margin-bottom:16px; display:flex; justify-content:space-between; align-items:flex-start; gap:14px; flex-wrap:wrap; overflow:visible; position:relative; z-index:1; }
+.hero h1 { font-size:clamp(1.6rem, 4vw, 2.1rem); margin:0; line-height:1.15; overflow:visible; white-space:normal; }
+.hero p { color:#9fb3c8; margin:8px 0 0 0; font-size:.92rem; line-height:1.4; max-width:640px; }
+.hero-badge { background:#00e676; color:#00260f; font-weight:800; padding:8px 12px; border-radius:999px; font-size:.82rem; white-space:normal; flex-shrink:0; margin-top:4px; text-align:center; }
+@media (max-width: 760px){ .hero { flex-direction:column; align-items:flex-start; padding:16px; } .hero-badge { width:100%; } }
 .hero p { color:#9fb3c8; margin:6px 0 0 0; font-size:.95rem; }
 .hero-badge { background:#00e676; color:#00260f; font-weight:800; padding:8px 12px; border-radius:999px; font-size:.82rem; white-space:nowrap; }
 
@@ -452,10 +474,12 @@ def load_league(code, key):
 # ── SIDEBAR ──
 with st.sidebar:
     st.markdown("### ⚽ Donny")
-    st.caption("v6.0 · Dixon-Coles · KL pick")
+    st.caption("v6.2 · Dixon-Coles · KL pick")
     league_name = st.selectbox("Campionato", list(LEAGUES))
     code = LEAGUES[league_name]
     only_picks = st.toggle("Mostra solo partite con pick", value=False)
+    precise = st.toggle("🎯 Modalità Precisa", value=True, help="Meno pick (circa 5-6 su 12) ma con soglie più alte. Per alzare Hit% da 50% verso 58-60%. Disattivala per vedere più pick.")
+    st.caption("Precisa ON = consigliata. Se vuoi più azione, spegnila.")
     if st.button("🔄 Aggiorna dati", use_container_width=True):
         st.cache_data.clear()
         st.rerun()
@@ -511,7 +535,7 @@ if run_bt:
 # ── KPI + HERO ──
 analyzed = []
 for f in fixtures[:12]:
-    res = analyze(model, f["hid"], f["aid"])
+    res = analyze(model, f["hid"], f["aid"], precise=precise)
     analyzed.append((f, res))
 n_picks = sum(1 for _, r in analyzed if r["pick"])
 n_strong = sum(1 for _, r in analyzed if r["pick"] and r["pick"]["strong"])
@@ -520,12 +544,12 @@ avg_xg = (sum(r["lh"] + r["la"] for _, r in analyzed) / max(len(analyzed), 1)) i
 st.html(f"""
 <div class="hero">
   <div>
-    <h1>⚽ Donny <span style="color:#00e676">v6.0</span></h1>
-    <p>{meta['flag']} {html.escape(league_name)} · Rating casa/trasferta separati · Pick con divergenza KL, non più sempre gli stessi mercati</p>
+    <h1>⚽ Donny <span style="color:#00e676">v6.2</span></h1>
+    <p>{meta['flag']} {html.escape(league_name)} · Rating casa/trasferta separati · Pick con divergenza KL · Probabilità calibrate · Boost 1 + Over 1.5</p>
   </div>
   <div class="hero-badge">✦ {n_picks} PICK · {n_strong} FORTI</div>
 </div>
-""")
+""", unsafe_allow_html=True)
 
 c1, c2, c3, c4 = st.columns(4)
 with c1: st.html(f'<div class="kpi"><div class="label">Partite in programma</div><div class="value">{len(fixtures[:12])}</div></div>')
@@ -606,4 +630,4 @@ with st.expander("Come leggere il suggerimento"):
         "- **NO BET**: nessun mercato ha un vantaggio sufficiente (o ci sono pochi dati sulle squadre)."
     )
 
-st.html('<div class="disclaimer">MODELLO STATISTICO. NESSUNA GARANZIA DI VINCITA. Donny è uno strumento di analisi, non un consiglio di gioco.<br>V6.0 · Dixon-Coles · Rating casa/trasferta separati · KL pick</div>')
+st.html('<div class="disclaimer">MODELLO STATISTICO. NESSUNA GARANZIA DI VINCITA. Donny è uno strumento di analisi, non un consiglio di gioco.<br>V6.2 · Dixon-Coles · Rating casa/trasferta separati · KL pick</div>')
