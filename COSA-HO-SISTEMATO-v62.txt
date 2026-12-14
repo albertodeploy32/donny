@@ -1,0 +1,17 @@
+v6.2 - 2 FIX
+
+1) HERO TAGLIATO
+- block-container padding-top 1.2rem -> 3.2rem, così l'hero non finisce sotto l'header di Streamlit
+- hero flex-wrap + clamp() per il titolo, badge che va a capo su mobile
+- hero margin-top 14px + z-index
+
+2) PRECISIONE 50% -> obiettivo 58-60%
+- Prima: 11/12 pick, Hit 50% vs Prob media 55% = modello troppo ottimista e permissivo
+- Ora: CALIB_SHRINK 0.85 (probabilità avvicinate del 15% alla base)
+- MIN_KL 0.015 -> 0.028, STRONG_KL 0.045 -> 0.060
+- Modalità Precisa (ON di default): MIN_KL 0.045, MIN_EDGE 0.09 -> attesi 5-6 pick su 12, più precisi
+- Boost 1 + Over 1.5: soglie più basse (prob 0.34, edge 0.05) + bonus KL +0.012 perché nel backtest è il mercato più stabile
+- Mercati rumorosi (O45, U15, GG+O25) con soglie più alte
+
+Sostituisci solo app.py su GitHub, poi su Streamlit Cloud > Manage app > Reboot.
+Prova il backtest: dovresti vedere Hit% più vicina a Prob media% e la tabella per mercato con 1+Over 1.5 in alto.
