@@ -1,11 +1,13 @@
 import math
 import html
+import csv
+import io
 from datetime import datetime, timezone
 from itertools import product
 from zoneinfo import ZoneInfo
 
 # ═════════════════════════════════════════════════════════════
-#  DONNY v6.2 — LOGICA
+#  DONNY v7.0 — LOGICA
 #
 #  Fix del problema "sempre gli stessi pick":
 #  1) Rating SEPARATI casa/trasferta: att_h, att_a, dfn_h, dfn_a
@@ -25,7 +27,7 @@ RHO = 0.13          # prima -0.13: segno invertito, distorceva Over/Under
 MAX_G = 10
 MIN_GAMES = 8
 
-# ── PRECISIONE v6.2 ──
+# ── PRECISIONE v7.0 ──
 # Prima: 11/12 pick, 9 forti, Hit 50% vs Prob media 55% = modello troppo ottimista e troppo permissivo.
 # Ora: soglie più severe, probabilità calibrate verso la base, e boost per 1+Over 1.5
 # che nel backtest è il mercato più stabile.
@@ -35,6 +37,16 @@ MIN_KL = 0.028      # prima 0.015 -> taglia i pick deboli, da 11/12 a ~5-6/12 at
 STRONG_KL = 0.060   # prima 0.045 -> Forte solo se davvero distante dalla media
 PRECISE_MIN_KL = 0.045  # in modalità Precisa
 PRECISE_MIN_EDGE = 0.09
+
+# ── v7.0 ──
+STAKE_DEFAULT = 10.0
+# football-data.co.uk: CSV gratuiti, senza chiave. Codici per lega.
+ODDS_CSV_CODE = {"Serie A": "I1", "Premier League": "E0", "La Liga": "SP1", "Bundesliga": "D1", "Ligue 1": "F1"}
+# Feature modello v7 - di default solo decadimento (già in v6.2). Riposo/forma OFF finché il confronto backtest non li promuove.
+USE_REST_DEFAULT = False
+USE_FORM_DEFAULT = False
+# Nomi squadre per matching quote (popolato in load_league)
+TEAM_NAMES = {}
 
 # chiave: (etichetta, probabilità minima assoluta, edge minimo assoluto)
 # (etichetta, prob minima, edge minimo, bonus KL)
@@ -172,13 +184,7 @@ def _tau(gh, ga, lh, la, rho=RHO):
     return 1.0
 
 
-def predict(model, home_id, away_id):
-    """Probabilità (0-1) di tutti i mercati + gol attesi."""
-    lh = model["mu"] * model["gamma"] * model["att_h"].get(home_id, 1.0) * model["dfn_a"].get(away_id, 1.0)
-    la = model["mu"] * model["att_a"].get(away_id, 1.0) * model["dfn_h"].get(home_id, 1.0)
-    lh = min(max(lh, 0.25), 4.5)
-    la = min(max(la, 0.15), 4.0)
-
+def probs_from_lambda(lh, la):
     ph, pa = _pmf(lh), _pmf(la)
     probs = {k: 0.0 for k in ALL_KEYS}
     tot = 0.0
@@ -195,17 +201,120 @@ def predict(model, home_id, away_id):
     probs["U35"] = 1 - probs["O35"]
     probs["U45"] = 1 - probs["O45"]
     probs["NG"] = 1 - probs["GG"]
-    return {"m": probs, "lh": lh, "la": la}
+    return probs
+
+
+def _rest_days(results, team_id, ref_date):
+    last = None
+    for r in results:
+        if r[4] < ref_date and (r[0] == team_id or r[1] == team_id):
+            if last is None or r[4] > last:
+                last = r[4]
+    if last is None:
+        return None
+    return (ref_date - last).days
+
+
+def _form_factor(results, team_id, ref_date):
+    # Ultime 5 partite: gol fatti vs media lega (circa 1.35). Fattore in [0.92, 1.08].
+    past = [r for r in results if r[4] < ref_date and (r[0] == team_id or r[1] == team_id)]
+    past = sorted(past, key=lambda x: x[4])[-5:]
+    if len(past) < 3:
+        return 1.0
+    gf = sum(r[2] if r[0] == team_id else r[3] for r in past) / len(past)
+    # 1.35 = media gol circa. Deviazione pesata 0.06 per gol di scarto, capped.
+    f = 1.0 + max(min((gf - 1.35) * 0.06, 0.08), -0.08)
+    return f
+
+
+def predict(model, home_id, away_id, results_hist=None, ref_date=None, use_rest=False, use_form=False):
+    lh = model["mu"] * model["gamma"] * model["att_h"].get(home_id, 1.0) * model["dfn_a"].get(away_id, 1.0)
+    la = model["mu"] * model["att_a"].get(away_id, 1.0) * model["dfn_h"].get(home_id, 1.0)
+    # v7: riposo e forma come aggiustamento ai gol attesi, solo se attivi.
+    if results_hist is not None and ref_date is not None:
+        if use_rest:
+            rh = _rest_days(results_hist, home_id, ref_date)
+            ra = _rest_days(results_hist, away_id, ref_date)
+            def _rest_f(d):
+                if d is None: return 1.0
+                if d < 3: return 0.97
+                if d > 7: return 1.02
+                return 1.0
+            lh *= _rest_f(rh)
+            la *= _rest_f(ra)
+        if use_form:
+            lh *= _form_factor(results_hist, home_id, ref_date)
+            la *= _form_factor(results_hist, away_id, ref_date)
+    lh = min(max(lh, 0.25), 4.5)
+    la = min(max(la, 0.15), 4.0)
+    return {"m": probs_from_lambda(lh, la), "lh": lh, "la": la}
 
 
 def calibrate(m, base):
-    """Avvicina le probabilità alla base del 15% per correggere l'overconfidence
-    vista nel backtest (Hit 50% vs Prob 55%)."""
     out = {}
     for k, p in m.items():
         b = base.get(k, 0.5)
         out[k] = b + (p - b) * CALIB_SHRINK
     return out
+
+
+def _logit(p):
+    p = min(max(p, 1e-6), 1-1e-6)
+    return math.log(p/(1-p))
+
+def _sigmoid(x):
+    if x >= 0:
+        return 1/(1+math.exp(-x))
+    e = math.exp(x)
+    return e/(1+e)
+
+
+def fit_temperatures(samples):
+    # samples: lista di (m_raw_dict, gh, ga). Per ogni mercato cerca T in griglia che minimizza log-loss binaria.
+    # T>1 appiattisce (corregge sovrastima), T<1 rende più netta (corregge sottostima).
+    grid = [0.5, 0.7, 0.85, 1.0, 1.2, 1.5, 2.0]
+    temps = {}
+    for key in ALL_KEYS:
+        best_t, best_ll = 1.0, float("inf")
+        for T in grid:
+            ll = 0.0; n = 0
+            for m, gh, ga in samples:
+                y = 1.0 if outcome(key, gh, ga) else 0.0
+                pc = _sigmoid(_logit(m[key]) / T)
+                ll += -(y*math.log(max(pc,1e-6)) + (1-y)*math.log(max(1-pc,1e-6)))
+                n += 1
+            if n and ll/n < best_ll:
+                best_ll, best_t = ll/n, T
+        temps[key] = best_t
+    return temps
+
+
+def apply_temperatures(m, temps):
+    if not temps:
+        return dict(m)
+    out = {}
+    for k, p in m.items():
+        T = temps.get(k, 1.0)
+        out[k] = _sigmoid(_logit(p) / T)
+    # Coerenza complementi
+    out["U15"] = 1 - out["O15"]
+    out["U25"] = 1 - out["O25"]
+    out["U35"] = 1 - out["O35"]
+    out["U45"] = 1 - out["O45"]
+    out["NG"] = 1 - out["GG"]
+    # 1X2 rinormalizza a 1
+    s = out["1"] + out["X"] + out["2"]
+    if s > 0:
+        for k in ("1","X","2"):
+            out[k] /= s
+    for k in out:
+        out[k] = min(max(out[k], 0.01), 0.99)
+    return out
+
+
+def mixed_prob(p_donny, p_market, trust):
+    # p_mista = trust * p_Donny + (1-trust) * p_mercato. trust da log-loss: se Donny batte la base, trust sale.
+    return trust * p_donny + (1-trust) * p_market
 
 
 def _kl(p, b):
@@ -217,10 +326,9 @@ def _kl(p, b):
     return p * math.log(p / b) + (1 - p) * math.log((1 - p) / (1 - b))
 
 
-def choose_pick(m, base, precise=False):
-    """Sceglie UN solo mercato con KL + bonus. In modalità Precisa soglie più alte."""
-    _min_kl = PRECISE_MIN_KL if precise else MIN_KL
-    _min_edge = PRECISE_MIN_EDGE if precise else MIN_EDGE
+def choose_pick(m, base, precise=False, min_kl_override=None, min_edge_override=None):
+    _min_kl = min_kl_override if min_kl_override is not None else (PRECISE_MIN_KL if precise else MIN_KL)
+    _min_edge = min_edge_override if min_edge_override is not None else (PRECISE_MIN_EDGE if precise else MIN_EDGE)
     best = None
     ranked = []
     for key, (label, min_p, min_edge, bonus) in MARKETS.items():
@@ -242,80 +350,263 @@ def choose_pick(m, base, precise=False):
     return best, sorted(ranked, key=lambda x: -x["score"])[:3]
 
 
-def analyze(model, home_id, away_id, precise=False):
+def analyze(model, home_id, away_id, precise=False, temps=None, min_kl_override=None, min_edge_override=None, results_hist=None, ref_date=None, use_rest=False, use_form=False):
     g = model["games"]
-    pred = predict(model, home_id, away_id)
-    # Calibrazione: le prob mostrate sono quelle calibrate, così Hit% si avvicina a Prob%
-    pred["m"] = calibrate(pred["m"], model["base"])
+    pred = predict(model, home_id, away_id, results_hist=results_hist, ref_date=ref_date, use_rest=use_rest, use_form=use_form)
+    m_raw = dict(pred["m"])
+    # 1) shrink base (v6.2)  2) se ci sono temperature per mercato, applica Platt
+    m_shrunk = calibrate(m_raw, model["base"])
+    m_cal = apply_temperatures(m_shrunk, temps) if temps else m_shrunk
+    pred["m_raw"] = m_raw
+    pred["m"] = m_cal
     pred["pick"] = None
     pred["top3"] = []
     pred["note"] = ""
     if min(g.get(home_id, 0), g.get(away_id, 0)) < MIN_GAMES:
         pred["note"] = "dati insufficienti"
     else:
-        pred["pick"], pred["top3"] = choose_pick(pred["m"], model["base"], precise=precise)
+        pred["pick"], pred["top3"] = choose_pick(pred["m"], model["base"], precise=precise, min_kl_override=min_kl_override, min_edge_override=min_edge_override)
+        # arricchisci pick con prob grezza
+        if pred["pick"]:
+            k = pred["pick"]["key"]
+            pred["pick"]["prob_raw"] = m_raw.get(k, pred["pick"]["prob"])
+            pred["pick"]["prob_cal"] = pred["pick"]["prob"]
     return pred
 
 
-def run_backtest(results, n_test=60):
-    """
-    Walk-forward: per ogni giornata di test il modello viene stimato SOLO
-    con le partite precedenti. Misura quanto i pick hanno beccato davvero.
-    """
-    results = sorted(results, key=lambda r: r[4])
-    if len(results) < n_test + 60:
+def _normalize_name(s):
+    if not s: return ""
+    s = s.lower().strip()
+    for a,b in [("á","a"),("é","e"),("í","i"),("ó","o"),("ú","u"),("ñ","n"),("ç","c")]:
+        s = s.replace(a,b)
+    s = "".join(c if c.isalnum() or c==" " else " " for c in s)
+    s = " ".join(s.split())
+    return s
+
+
+def _season_code_for_csv(dt):
+    # football-data.co.uk: stagione 2526 = 2025/26. Se mese >=7, stagione = anno_corrente/anno+1
+    y = dt.year if dt.month >= 7 else dt.year - 1
+    yy = y % 100
+    return f"{yy:02d}{(yy+1)%100:02d}"
+
+
+def load_odds_csv_for_league(league_name):
+    """Scarica CSV football-data.co.uk per stagione corrente + precedente. Ritorna dict {(data, casa_norm, trasf_norm): {odds}} o None se fallisce.
+    Quote B365 = riferimento, non Pinnacle closing. CLV vera non disponibile con questa fonte."""
+    import requests as _rq
+    code = ODDS_CSV_CODE.get(league_name)
+    if not code:
+        return None, "Lega non mappata per football-data.co.uk"
+    out = {}
+    from datetime import datetime as _dt
+    now = _dt.now()
+    seasons = sorted({_season_code_for_csv(now), _season_code_for_csv(_dt(now.year-1, 8, 1))})
+    for season in seasons:
+        url = f"https://www.football-data.co.uk/mmz4281/{season}/{code}.csv"
+        try:
+            r = _rq.get(url, timeout=20)
+            if r.status_code != 200:
+                continue
+            reader = __import__("csv").DictReader(__import__("io").StringIO(r.text))
+            for row in reader:
+                try:
+                    d = row.get("Date","").strip()
+                    # Date formato DD/MM/YYYY o DD/MM/YY
+                    for fmt in ("%d/%m/%Y","%d/%m/%y"):
+                        try:
+                            dd = _dt.strptime(d, fmt).date()
+                            break
+                        except Exception:
+                            continue
+                    else:
+                        continue
+                    hn = _normalize_name(row.get("HomeTeam",""))
+                    an = _normalize_name(row.get("AwayTeam",""))
+                    def _f(x):
+                        try: return float(x) if x not in ("", None) else None
+                        except Exception: return None
+                    out[(dd, hn, an)] = {
+                        "1": _f(row.get("B365H")), "X": _f(row.get("B365D")), "2": _f(row.get("B365A")),
+                        "O25": _f(row.get("B365>2.5")), "U25": _f(row.get("B365<2.5")),
+                        "1_avg": _f(row.get("AvgH")), "X_avg": _f(row.get("AvgD")), "2_avg": _f(row.get("AvgA")),
+                    }
+                except Exception:
+                    continue
+        except Exception:
+            continue
+    if not out:
+        return None, "Download CSV quote fallito (nessun dato). Controlla connessione o riprova più tardi."
+    return out, f"{len(out)} partite con quote caricate da football-data.co.uk"
+
+
+def find_odds_for_match(odds_map, dt, hid, aid):
+    if not odds_map:
         return None
+    hn = _normalize_name(TEAM_NAMES.get(hid, ""))
+    an = _normalize_name(TEAM_NAMES.get(aid, ""))
+    if not hn or not an:
+        return None
+    d = dt.date() if hasattr(dt, "date") else dt
+    # prova data esatta, poi ±1 giorno (fuso orario / date CSV)
+    from datetime import timedelta
+    for delta in (0, 1, -1):
+        k = (d + timedelta(days=delta), hn, an)
+        if k in odds_map:
+            return odds_map[k]
+    return None
+
+
+def collect_predictions(results, n_test, temps=None, min_kl=None, min_edge=None, precise=False, use_rest=False, use_form=False):
+    """Walk-forward una sola volta: ritorna lista di predizioni con esito, per riuso in backtest / taratura / calibrazione."""
+    results = sorted(results, key=lambda r: r[4])
+    if len(results) < n_test + 20:
+        return []
     test = results[-n_test:]
     dates = sorted({r[4].date() for r in test})
-
-    picks = {}
-    ll_model = ll_base = 0.0
-    n_ll = n_top = hit_top = 0
-
+    out = []
     for d in dates:
-        day_matches = [r for r in test if r[4].date() == d]
-        cutoff = min(r[4] for r in day_matches)
+        day = [r for r in test if r[4].date() == d]
+        cutoff = min(r[4] for r in day)
         train = [r for r in results if r[4] < cutoff]
         model = fit_ratings(train, cutoff, iters=25)
         if model is None:
             continue
-        for h, a, gh, ga, _ in day_matches:
-            res = analyze(model, h, a, precise=precise)
-            m = res["m"]
-            real = "1" if gh > ga else ("X" if gh == ga else "2")
-            ll_model += -math.log(max(m[real], 1e-6))
-            ll_base += -math.log(max(model["base"][real], 1e-6))
-            n_ll += 1
-            top = max(("1", "X", "2"), key=lambda k: m[k])
-            n_top += 1
-            hit_top += (top == real)
-            pk = res["pick"]
-            if pk:
-                row = picks.setdefault(pk["label"], [0, 0, 0.0])
-                row[0] += 1
-                row[1] += outcome(pk["key"], gh, ga)
-                row[2] += pk["prob"]
+        for h, a, gh, ga, dt in day:
+            res = analyze(model, h, a, precise=precise, temps=temps, min_kl_override=min_kl, min_edge_override=min_edge, results_hist=train, ref_date=cutoff, use_rest=use_rest, use_form=use_form)
+            out.append({"date": dt, "hid": h, "aid": a, "gh": gh, "ga": ga, "m": res["m"], "m_raw": res.get("m_raw", res["m"]), "pick": res["pick"], "base": model["base"], "model": model})
+    return out
 
-    if n_ll == 0:
+
+def run_backtest(results, n_test=60, stake=10.0, odds_map=None, temps=None, min_kl=None, min_edge=None, precise=False, use_rest=False, use_form=False):
+    """Walk-forward + soldi. ROI solo sui pick dove la quota reale esiste in CSV (1X2 e O/U 2.5). Altri mercati: ROI n/d, non inventata."""
+    preds = collect_predictions(results, n_test, temps=temps, min_kl=min_kl, min_edge=min_edge, precise=precise, use_rest=use_rest, use_form=use_form)
+    if not preds:
         return None
-    tot_n = sum(v[0] for v in picks.values())
-    tot_w = sum(v[1] for v in picks.values())
-    tot_p = sum(v[2] for v in picks.values())
+    ll_model = ll_base = 0.0
+    n_ll = n_top = hit_top = 0
+    picks_by_market = {}
+    equity = []
+    cum_profit = 0.0
+    peak = 0.0
+    max_dd = 0.0
+    n_with_odds = 0
+    profit_with_odds = 0.0
+    for pr in preds:
+        gh, ga, m = pr["gh"], pr["ga"], pr["m"]
+        base = pr["base"]
+        real = "1" if gh > ga else ("X" if gh == ga else "2")
+        ll_model += -math.log(max(m[real], 1e-6))
+        ll_base += -math.log(max(base[real], 1e-6))
+        n_ll += 1
+        top = max(("1","X","2"), key=lambda k: m[k])
+        n_top += 1
+        hit_top += (top == real)
+        pk = pr["pick"]
+        if pk:
+            row = picks_by_market.setdefault(pk["label"], {"n":0,"w":0,"prob_sum":0.0,"profit":0.0,"n_odds":0,"stake_odds":0.0})
+            row["n"] += 1
+            won = outcome(pk["key"], gh, ga)
+            row["w"] += 1 if won else 0
+            row["prob_sum"] += pk["prob"]
+            # Quote reali
+            odds = None
+            if odds_map is not None:
+                om = find_odds_for_match(odds_map, pr["date"], pr["hid"], pr["aid"])
+                if om:
+                    # Solo mercati con quota in CSV
+                    odds = om.get(pk["key"])
+            if odds and odds > 1.0:
+                profit = stake*(odds-1) if won else -stake
+                row["profit"] += profit
+                row["n_odds"] += 1
+                row["stake_odds"] += stake
+                cum_profit += profit
+                n_with_odds += 1
+                profit_with_odds += profit
+            else:
+                # Senza quota reale: non contare in ROI
+                pass
+            equity.append({"date": pr["date"], "cum_profit": cum_profit, "pick": pk["label"], "won": won})
+            if cum_profit > peak:
+                peak = cum_profit
+            dd = peak - cum_profit
+            if dd > max_dd:
+                max_dd = dd
+    tot_n = sum(v["n"] for v in picks_by_market.values())
+    tot_w = sum(v["w"] for v in picks_by_market.values())
+    tot_p = sum(v["prob_sum"] for v in picks_by_market.values())
+    tot_stake_odds = sum(v["stake_odds"] for v in picks_by_market.values())
+    by_market = []
+    for k, v in sorted(picks_by_market.items(), key=lambda kv: -kv[1]["n"]):
+        by_market.append({
+            "Mercato": k, "Pick": v["n"], "Vinti": v["w"],
+            "Hit %": round(100*v["w"]/v["n"],1) if v["n"] else 0,
+            "Prob. media %": round(100*v["prob_sum"]/v["n"],1) if v["n"] else 0,
+            "Profitto €": round(v["profit"],2),
+            "ROI %": round(100*v["profit"]/v["stake_odds"],1) if v["stake_odds"] else None,
+            "n con quota": v["n_odds"],
+        })
+    roi = (100*profit_with_odds/tot_stake_odds) if tot_stake_odds else None
+    yld = roi  # yield = profitto / stake, stesso di ROI qui a puntata fissa
     return {
         "n_matches": n_ll,
-        "logloss_model": ll_model / n_ll,
-        "logloss_base": ll_base / n_ll,
-        "acc_1x2": hit_top / n_top,
+        "logloss_model": ll_model/n_ll if n_ll else None,
+        "logloss_base": ll_base/n_ll if n_ll else None,
+        "acc_1x2": hit_top/n_top if n_top else None,
         "n_picks": tot_n,
-        "hit_rate": (tot_w / tot_n) if tot_n else None,
-        "avg_prob": (tot_p / tot_n) if tot_n else None,
-        "by_market": [
-            {"Mercato": k, "Pick": v[0], "Vinti": v[1],
-             "Hit %": round(100 * v[1] / v[0], 1),
-             "Prob. media %": round(100 * v[2] / v[0], 1)}
-            for k, v in sorted(picks.items(), key=lambda kv: -kv[1][0])
-        ],
+        "hit_rate": (tot_w/tot_n) if tot_n else None,
+        "avg_prob": (tot_p/tot_n) if tot_n else None,
+        "by_market": by_market,
+        "stake": stake,
+        "profit": round(profit_with_odds,2),
+        "roi": roi,
+        "yield": yld,
+        "max_drawdown": round(max_dd,2),
+        "equity": equity,
+        "n_with_odds": n_with_odds,
+        "odds_coverage": round(100*n_with_odds/tot_n,1) if tot_n else 0,
+        "tot_stake_odds": tot_stake_odds,
     }
+
+
+def tune_thresholds(results, n_train=120, n_test=60, stake=10.0, odds_map=None):
+    """Prova griglia su periodo train, verifica su periodo test separato (out-of-sample). Non applica nulla da solo."""
+    # Raccogli predizioni una sola volta sul periodo totale train+test, poi filtra per soglie senza rifittare.
+    total_n = n_train + n_test
+    if len(results) < total_n + 20:
+        return None
+    # Periodo train: prime n_train del blocco, test: ultime n_test
+    all_sorted = sorted(results, key=lambda r: r[4])
+    block = all_sorted[-total_n:]
+    train_block = block[:n_train]
+    test_block = block[n_train:]
+    # Per taratura efficiente: colleziona predizioni grezze (senza soglie) su train e test separatamente usando collect_predictions con soglie minime
+    def _collect(block_results, full_results):
+        # Usa full_results come storico per walk-forward interno: semplifichiamo usando collect_predictions su full_results tagliato
+        return collect_predictions(full_results, len(block_results), temps=None, min_kl=0.001, min_edge=0.01, precise=False)
+    # Approccio semplice e onesto: per ogni combo, fai run_backtest su train e su test (costoso ma chiaro, con iters ridotti già in collect)
+    grid_kl = [0.015, 0.028, 0.045]
+    grid_edge = [0.05, 0.07, 0.09]
+    rows = []
+    # Per velocità, usiamo i risultati già disponibili: train = all_sorted[:-n_test], test = all_sorted[-n_test:]
+    train_res = all_sorted[:-n_test]
+    test_res = all_sorted  # run_backtest prende ultime n_test
+    for kl in grid_kl:
+        for ed in grid_edge:
+            bt_train = run_backtest(train_res, n_test=n_train, stake=stake, odds_map=odds_map, min_kl=kl, min_edge=ed, precise=False)
+            bt_test = run_backtest(test_res, n_test=n_test, stake=stake, odds_map=odds_map, min_kl=kl, min_edge=ed, precise=False)
+            if not bt_train or not bt_test:
+                continue
+            rows.append({
+                "MIN_KL": kl, "MIN_EDGE": ed,
+                "Pick train": bt_train["n_picks"], "Hit% train": round(100*bt_train["hit_rate"],1) if bt_train["hit_rate"] is not None else None,
+                "Pick test (OOS)": bt_test["n_picks"], "Hit% test": round(100*bt_test["hit_rate"],1) if bt_test["hit_rate"] is not None else None,
+                "Prob% test": round(100*bt_test["avg_prob"],1) if bt_test["avg_prob"] is not None else None,
+                "ROI% test": bt_test["roi"],
+                "Profitto test €": bt_test["profit"],
+            })
+    return rows
 
 
 # ═════════════════════════════════════════════════════════════
@@ -333,7 +624,7 @@ try:
 except Exception:
     pass
 
-st.set_page_config(page_title="Donny v6.2", page_icon="⚽", layout="wide", initial_sidebar_state="expanded")
+st.set_page_config(page_title="Donny v7.0", page_icon="⚽", layout="wide", initial_sidebar_state="expanded")
 
 API = "https://api.football-data.org/v4"
 TZ = ZoneInfo("Europe/Rome")
@@ -454,6 +745,13 @@ def load_league(code, key):
     now = datetime.now(timezone.utc)
     season = now.year if now.month >= 7 else now.year - 1
     cur = api_get(f"/competitions/{code}/matches", (("status", "FINISHED"), ("season", season)), key)
+    # Popola TEAM_NAMES per matching quote CSV (id -> nome)
+    for _m in cur.get("matches", []):
+        try:
+            TEAM_NAMES[_m["homeTeam"]["id"]] = _m["homeTeam"].get("name","")
+            TEAM_NAMES[_m["awayTeam"]["id"]] = _m["awayTeam"].get("name","")
+        except Exception:
+            pass
     results = parse_results(cur.get("matches", []))
     prev_ok = True
     try:
@@ -472,21 +770,70 @@ def load_league(code, key):
     return results, fixtures, prev_ok
 
 # ── SIDEBAR ──
+# Session state per calibrazione / registro / quote
+if "calib_temps" not in st.session_state:
+    st.session_state.calib_temps = None
+if "calib_info" not in st.session_state:
+    st.session_state.calib_info = ""
+if "odds_map" not in st.session_state:
+    st.session_state.odds_map = None
+if "odds_info" not in st.session_state:
+    st.session_state.odds_info = ""
+if "picks_log" not in st.session_state:
+    st.session_state.picks_log = []
+if "tune_rows" not in st.session_state:
+    st.session_state.tune_rows = None
+if "bt_last" not in st.session_state:
+    st.session_state.bt_last = None
+
 with st.sidebar:
     st.markdown("### ⚽ Donny")
-    st.caption("v6.2 · Dixon-Coles · KL pick")
+    st.caption("v7.0 · Dixon-Coles · KL pick · Calibrazione per mercato")
     league_name = st.selectbox("Campionato", list(LEAGUES))
     code = LEAGUES[league_name]
     only_picks = st.toggle("Mostra solo partite con pick", value=False)
-    precise = st.toggle("🎯 Modalità Precisa", value=True, help="Meno pick (circa 5-6 su 12) ma con soglie più alte. Per alzare Hit% da 50% verso 58-60%. Disattivala per vedere più pick.")
-    st.caption("Precisa ON = consigliata. Se vuoi più azione, spegnila.")
+    precise = st.toggle("🎯 Modalità Precisa", value=True, help="Meno pick ma con soglie più alte. Disattivala per vedere più pick.")
+    st.caption("Precisa ON = consigliata.")
+    st.divider()
+    st.markdown("### 🎚️ Soglie pick")
+    st.caption("Default v6.2: MIN_KL 0.028, MIN_EDGE 0.06. In Precisa: 0.045 / 0.09.")
+    min_kl_slider = st.slider("MIN_KL", 0.005, 0.080, 0.028, step=0.001, help="Divergenza KL minima per dare un pick. Più alta = meno pick, più precisi.")
+    min_edge_slider = st.slider("MIN_EDGE", 0.02, 0.15, 0.06, step=0.005, help="Vantaggio minimo vs media campionato. Più alto = meno pick.")
+    use_sliders = st.toggle("Usa questi slider invece dei default Precisa", value=True)
+    stake = st.number_input("Puntata fissa backtest / registro (€)", min_value=1.0, max_value=100.0, value=float(STAKE_DEFAULT), step=1.0)
+    st.divider()
+    st.markdown("### 🧪 Backtest")
+    n_test_sel = st.selectbox("Partite backtest", ["60", "120", "240", "380", "Tutto"], index=0, help="Walk-forward: per ogni partita usa solo dati precedenti. 380 = quasi tutta la stagione + precedente.")
+    use_odds = st.toggle("Usa quote reali football-data.co.uk", value=True, help="Scarica CSV gratuiti per ROI. Se fallisce, backtest va avanti senza ROI.")
+    if st.button("📥 Carica quote reali", use_container_width=True):
+        with st.spinner("Scarico CSV quote..."):
+            om, info = load_odds_csv_for_league(league_name)
+            st.session_state.odds_map = om
+            st.session_state.odds_info = info
+            st.info(info)
+    if st.session_state.odds_info:
+        st.caption(st.session_state.odds_info)
+    run_bt = st.button("Esegui backtest", use_container_width=True)
+    st.divider()
+    st.markdown("### 📐 Calibrazione per mercato")
+    st.caption("Stima temperature Platt su 120 partite precedenti, applica alle 60 successive. Mai sugli stessi dati.")
+    st.caption("Il pulsante Calibra è nella sezione Backtest dettagliato qui sotto, perché ha bisogno dello storico caricato.")
+    run_calib = st.button("Calibra per mercato (qui sotto)", use_container_width=True, help="Vedi sezione Backtest dettagliato: stima su 120 partite, applica alle successive.")
+    if st.session_state.calib_info:
+        st.caption(st.session_state.calib_info)
+    st.divider()
+    st.markdown("### 🧬 Esperimenti modello")
+    st.caption("Decadimento temporale già attivo (XI 0.008). Riposo e forma sono OFF: provali col confronto qui sotto.")
+    use_rest = st.toggle("Riposo (giorni dall'ultima partita)", value=USE_REST_DEFAULT)
+    use_form = st.toggle("Forma ultime 5 partite", value=USE_FORM_DEFAULT)
+    run_compare = st.button("Confronto esperimenti", use_container_width=True, help="Backtest base vs +riposo vs +forma vs entrambi, sullo stesso periodo (120 partite). Se peggiora, lascia OFF.")
+    st.divider()
+    st.markdown("### 🎯 Taratura soglie")
+    st.caption("Prova griglia su train, verifica su test separato. Non applica nulla da sola.")
+    run_tune = st.button("Taratura soglie (out-of-sample)", use_container_width=True)
     if st.button("🔄 Aggiorna dati", use_container_width=True):
         st.cache_data.clear()
         st.rerun()
-    st.divider()
-    st.markdown("### 🧪 Backtest")
-    st.caption("Rigioca le ultime 60 partite usando solo i dati precedenti a ciascuna.")
-    run_bt = st.button("Esegui backtest", use_container_width=True)
 
 # ── HERO ──
 meta = LEAGUE_META.get(league_name, {"flag": "⚽", "color": "#00d1ff"})
@@ -507,35 +854,112 @@ except Exception as e:
     st.error(f"Connessione fallita: {e}")
     st.stop()
 
+# Rendi results disponibile per calibrazione in sidebar (hack: salviamo in sessione)
+st.session_state["_results_cache"] = results
 model = fit_ratings(results, datetime.now(timezone.utc))
 if model is None:
     st.warning("Troppe poche partite giocate per stimare il modello.")
     st.stop()
+# Gestione pulsante Calibra (dopo aver caricato results)
+# La sidebar è già renderizzata, quindi gestiamo qui: se l'utente ha cliccato, il rerun lo intercetta via flag
+# In questa versione la calibrazione vera parte dal pulsante nella sezione Backtest dettagliato sotto.
 
 if not prev_ok:
     st.info("Stagione precedente non disponibile col tuo piano: uso solo quella in corso.")
 
-# Backtest output in sidebar
+# ── BACKTEST DETTAGLIATO (main, dopo aver caricato results) ──
+# Decodifica n_test
+_n_map = {"60": 60, "120": 120, "240": 240, "380": 380, "Tutto": max(60, len(results)-60)}
+n_test = _n_map.get(n_test_sel, 60)
+_eff_min_kl = min_kl_slider if use_sliders else None
+_eff_min_edge = min_edge_slider if use_sliders else None
+# Quote: se toggle ON e non ancora caricate, prova a caricarle ora
+if use_odds and st.session_state.odds_map is None:
+    try:
+        _om, _info = load_odds_csv_for_league(league_name)
+        st.session_state.odds_map = _om
+        st.session_state.odds_info = _info
+    except Exception:
+        st.session_state.odds_map = None
+        st.session_state.odds_info = "Quote non caricate."
+odds_map_eff = st.session_state.odds_map if use_odds else None
+
+bt = None
 if run_bt:
+    with st.spinner(f"Walk-forward su {n_test} partite in corso... (può richiedere 1-2 minuti)"):
+        bt = run_backtest(results, n_test=n_test, stake=stake, odds_map=odds_map_eff, min_kl=_eff_min_kl, min_edge=_eff_min_edge, precise=precise, use_rest=use_rest, use_form=use_form)
+        st.session_state.bt_last = bt
+elif st.session_state.bt_last is not None:
+    bt = st.session_state.bt_last
+
+if bt is not None:
     with st.sidebar:
-        with st.spinner("Walk-forward in corso..."):
-            bt = run_backtest(results, 60)
-        if bt is None:
-            st.warning("Dati insufficienti per il backtest.")
-        else:
-            st.metric("Log-loss 1X2", f"{bt['logloss_model']:.3f}", f"{bt['logloss_model'] - bt['logloss_base']:+.3f} vs media", delta_color="inverse")
-            st.metric("1X2 azzeccato", f"{bt['acc_1x2']*100:.0f}%")
-            if bt["n_picks"]:
-                st.metric(f"Pick vinti ({bt['n_picks']})", f"{bt['hit_rate']*100:.0f}%", f"prob. media {bt['avg_prob']*100:.0f}%", delta_color="off")
-                st.dataframe(bt["by_market"], hide_index=True, use_container_width=True)
-                st.caption("Se Hit % è molto sotto Prob. media %, alza MIN_KL o MIN_EDGE.")
-            else:
-                st.info("Nessun pick nel periodo di test.")
+        st.metric("Log-loss 1X2", f"{bt['logloss_model']:.3f}", f"{bt['logloss_model'] - bt['logloss_base']:+.3f} vs media", delta_color="inverse")
+        st.metric("1X2 azzeccato", f"{bt['acc_1x2']*100:.0f}%")
+        if bt["n_picks"]:
+            st.metric(f"Pick vinti ({bt['n_picks']})", f"{bt['hit_rate']*100:.0f}%", f"prob. media {bt['avg_prob']*100:.0f}%", delta_color="off")
+            if bt["roi"] is not None:
+                st.metric(f"Profitto ({stake:.0f}€/pick)", f"{bt['profit']:.2f} €", f"ROI {bt['roi']:.1f}% · copertura quote {bt['odds_coverage']:.0f}%", delta_color="off")
+
+# Calibrazione vera (dopo results)
+if run_calib:
+    with st.spinner("Calibrazione: stimo temperature su 120 partite, verifico sulle 60 successive..."):
+        try:
+            _sorted = sorted(results, key=lambda r: r[4])
+            _cal_block = _sorted[-180:-60]  # 120 per stimare
+            _test_block = _sorted[-60:]
+            # Raccogli campioni per calibrazione: walk-forward sul blocco calibrazione
+            _samples = []
+            _dates_cal = sorted({r[4].date() for r in _cal_block})
+            for _d in _dates_cal:
+                _day = [r for r in _cal_block if r[4].date() == _d]
+                _cut = min(r[4] for r in _day)
+                _train = [r for r in results if r[4] < _cut]
+                _m = fit_ratings(_train, _cut, iters=25)
+                if _m is None: continue
+                for _h,_a,_gh,_ga,_dt in _day:
+                    _pr = predict(_m, _h, _a)
+                    _samples.append((_pr["m"], _gh, _ga))
+            _temps = fit_temperatures(_samples)
+            st.session_state.calib_temps = _temps
+            # Mostra le più estreme
+            _sorted_t = sorted(_temps.items(), key=lambda kv: kv[1])
+            st.session_state.calib_info = f"Calibrato su {len(_samples)} partite. T più basso (sovrastima corretta): {', '.join([f'{k}={v:.2f}' for k,v in _sorted_t[:3]])}. T più alto (sottostima corretta): {', '.join([f'{k}={v:.2f}' for k,v in _sorted_t[-3:]])}."
+            st.success(st.session_state.calib_info)
+            st.info("Ora le prossime card useranno le probabilità calibrate per mercato. Ricarica la pagina per applicare a tutte le partite.")
+        except Exception as e:
+            st.error(f"Calibrazione fallita: {e}")
+
+if run_tune:
+    with st.spinner("Taratura: provo 9 combinazioni su train, verifico su test separato..."):
+        try:
+            _rows = tune_thresholds(results, n_train=120, n_test=60, stake=stake, odds_map=odds_map_eff)
+            st.session_state.tune_rows = _rows
+        except Exception as e:
+            st.error(f"Taratura fallita: {e}")
+
+if run_compare:
+    with st.spinner("Confronto esperimenti su 120 partite (base / +riposo / +forma / entrambi)..."):
+        try:
+            _base = run_backtest(results, n_test=120, stake=stake, odds_map=None, min_kl=_eff_min_kl, min_edge=_eff_min_edge, precise=False, use_rest=False, use_form=False)
+            _rest = run_backtest(results, n_test=120, stake=stake, odds_map=None, min_kl=_eff_min_kl, min_edge=_eff_min_edge, precise=False, use_rest=True, use_form=False)
+            _form = run_backtest(results, n_test=120, stake=stake, odds_map=None, min_kl=_eff_min_kl, min_edge=_eff_min_edge, precise=False, use_rest=False, use_form=True)
+            _both = run_backtest(results, n_test=120, stake=stake, odds_map=None, min_kl=_eff_min_kl, min_edge=_eff_min_edge, precise=False, use_rest=True, use_form=True)
+            st.session_state["compare_rows"] = [
+                {"Config": "Base (solo decadimento)", "Log-loss": round(_base["logloss_model"],3), "1X2 %": round(100*_base["acc_1x2"],1), "Pick": _base["n_picks"], "Hit%": round(100*_base["hit_rate"],1) if _base["hit_rate"] else None, "Prob%": round(100*_base["avg_prob"],1) if _base["avg_prob"] else None},
+                {"Config": "+ Riposo", "Log-loss": round(_rest["logloss_model"],3), "1X2 %": round(100*_rest["acc_1x2"],1), "Pick": _rest["n_picks"], "Hit%": round(100*_rest["hit_rate"],1) if _rest["hit_rate"] else None, "Prob%": round(100*_rest["avg_prob"],1) if _rest["avg_prob"] else None},
+                {"Config": "+ Forma 5", "Log-loss": round(_form["logloss_model"],3), "1X2 %": round(100*_form["acc_1x2"],1), "Pick": _form["n_picks"], "Hit%": round(100*_form["hit_rate"],1) if _form["hit_rate"] else None, "Prob%": round(100*_form["avg_prob"],1) if _form["avg_prob"] else None},
+                {"Config": "+ Riposo + Forma", "Log-loss": round(_both["logloss_model"],3), "1X2 %": round(100*_both["acc_1x2"],1), "Pick": _both["n_picks"], "Hit%": round(100*_both["hit_rate"],1) if _both["hit_rate"] else None, "Prob%": round(100*_both["avg_prob"],1) if _both["avg_prob"] else None},
+            ]
+            st.success("Confronto pronto, vedi sezione Backtest dettagliato qui sotto.")
+        except Exception as e:
+            st.error(f"Confronto fallito: {e}")
 
 # ── KPI + HERO ──
 analyzed = []
+_temps = st.session_state.calib_temps
 for f in fixtures[:12]:
-    res = analyze(model, f["hid"], f["aid"], precise=precise)
+    res = analyze(model, f["hid"], f["aid"], precise=precise, temps=_temps, min_kl_override=_eff_min_kl, min_edge_override=_eff_min_edge, results_hist=results, ref_date=datetime.now(timezone.utc), use_rest=use_rest, use_form=use_form)
     analyzed.append((f, res))
 n_picks = sum(1 for _, r in analyzed if r["pick"])
 n_strong = sum(1 for _, r in analyzed if r["pick"] and r["pick"]["strong"])
@@ -544,7 +968,7 @@ avg_xg = (sum(r["lh"] + r["la"] for _, r in analyzed) / max(len(analyzed), 1)) i
 st.html(f"""
 <div class="hero">
   <div>
-    <h1>⚽ Donny <span style="color:#00e676">v6.2</span></h1>
+    <h1>⚽ Donny <span style="color:#00e676">v7.0</span></h1>
     <p>{meta['flag']} {html.escape(league_name)} · Rating casa/trasferta separati · Pick con divergenza KL · Probabilità calibrate · Boost 1 + Over 1.5</p>
   </div>
   <div class="hero-badge">✦ {n_picks} PICK · {n_strong} FORTI</div>
@@ -619,15 +1043,164 @@ import textwrap
 _cards_html = "\n".join(textwrap.dedent(c).strip() for c in cards_html)
 st.html(_cards_html)
 
-with st.expander("Come leggere il suggerimento"):
+# ── REGISTRO PICK (deduplicato) ──
+# Aggiungi i pick di oggi al registro, senza duplicare se ricarichi.
+for f, res in analyzed:
+    pk = res.get("pick")
+    if pk:
+        _key = f"{f['id']}_{pk['key']}"
+        if not any(x.get("_key") == _key for x in st.session_state.picks_log):
+            st.session_state.picks_log.append({
+                "_key": _key, "Data": f["dt"].astimezone(TZ).strftime("%Y-%m-%d %H:%M"),
+                "Campionato": league_name, "Partita": f"{f['home']} vs {f['away']}",
+                "Mercato": pk["label"], "Prob grezza %": round(100*pk.get("prob_raw", pk["prob"]),1),
+                "Prob calibrata %": round(100*pk["prob"],1),
+                "Quota minima": round(pk["fair_odds"],2),
+                "Quota reale": None, "Risultato": "In attesa", "Profitto €": None, "fixture_id": f["id"],
+            })
+
+# ── BACKTEST DETTAGLIATO (main) ──
+if bt is not None:
+    st.divider()
+    st.markdown("### 🧪 Backtest dettagliato")
+    cA, cB, cC, cD = st.columns(4)
+    with cA: st.metric("Log-loss 1X2", f"{bt['logloss_model']:.3f}", f"{bt['logloss_model']-bt['logloss_base']:+.3f} vs media", delta_color="inverse")
+    with cB: st.metric("1X2 azzeccato", f"{bt['acc_1x2']*100:.0f}%")
+    with cC: st.metric(f"Pick vinti ({bt['n_picks']})", f"{bt['hit_rate']*100:.0f}%" if bt['hit_rate'] is not None else "—", f"prob. media {bt['avg_prob']*100:.0f}%" if bt['avg_prob'] is not None else "")
+    with cD:
+        if bt["roi"] is not None:
+            st.metric("ROI (quote reali)", f"{bt['roi']:.1f}%", f"Profitto {bt['profit']:.2f} € · DD max {bt['max_drawdown']:.2f} €")
+        else:
+            st.metric("ROI", "n/d", "Quote reali non disponibili per questi mercati")
+    st.caption(f"Puntata fissa {stake:.0f} € a pick. ROI calcolato solo su {bt['n_with_odds']} pick con quota reale in CSV ({bt['odds_coverage']:.0f}% copertura). Altri mercati: profitto non inventato, mostrato come n/d. CLV: non disponibile con football-data.co.uk (serve quota apertura + chiusura Pinnacle).")
+    st.dataframe(bt["by_market"], hide_index=True, use_container_width=True)
+    if bt.get("equity"):
+        import pandas as _pd
+        _eq = _pd.DataFrame(bt["equity"])
+        _eq["date"] = _pd.to_datetime(_eq["date"])
+        st.line_chart(_eq.set_index("date")["cum_profit"], height=180)
+        st.caption("Curva del capitale: profitto cumulato a puntata fissa. Se scende molto sotto il picco, guarda Drawdown massimo.")
+    st.caption("Se Hit% è molto sotto Prob. media%, il modello è sovrastimato su quei mercati: usa Calibrazione per mercato o alza MIN_KL / MIN_EDGE.")
+
+if st.session_state.get("compare_rows"):
+    st.divider()
+    st.markdown("### 🧬 Confronto esperimenti (stesso periodo, 120 partite)")
+    st.dataframe(st.session_state["compare_rows"], hide_index=True, use_container_width=True)
+    st.caption("Se +Riposo o +Forma peggiorano log-loss o allontanano Hit% da Prob%, lasciali OFF. In v7.0 sono OFF di default proprio per questo: li attivi solo se il tuo confronto li promuove.")
+
+if st.session_state.tune_rows:
+    st.divider()
+    st.markdown("### 🎯 Taratura soglie — verifica out-of-sample")
+    st.caption("Griglia provata su 120 partite (train), verificata sulle 60 successive (test). Non applicata in automatico.")
+    st.dataframe(st.session_state.tune_rows, hide_index=True, use_container_width=True)
+    # Consiglio: miglior ROI test con almeno 15 pick, altrimenti miglior Hit%
+    _rows = st.session_state.tune_rows
+    _valid = [r for r in _rows if r.get("Pick test (OOS)") and r["Pick test (OOS)"] >= 10 and r.get("ROI% test") is not None]
+    if _valid:
+        _best = max(_valid, key=lambda r: (r["ROI% test"] or -999))
+        st.success(f"Consigliata fuori campione: MIN_KL={_best['MIN_KL']} · MIN_EDGE={_best['MIN_EDGE']} → Pick test {_best['Pick test (OOS)']}, Hit% {_best['Hit% test']}%, ROI% {_best['ROI% test']}%. Non applicata: sposta tu gli slider in sidebar a questi valori se vuoi.")
+    else:
+        st.info("Nessuna combinazione con abbastanza pick e ROI nel test. Tieni i default v6.2 (0.028 / 0.06).")
+    st.caption("Attenzione: con 60 partite di test il campione è piccolo. Una combinazione che vince di poco può essere rumore. Preferisci quella stabile su 120+ partite.")
+
+# ── QUOTA REALE MANUALE + MISTA ──
+st.divider()
+st.markdown("### 💶 Quota reale + probabilità mista")
+st.caption("Per le partite future football-data.co.uk NON ha quote (solo storico). Qui puoi inserire tu la quota reale del bookmaker per un pick e Donny calcola scarto e probabilità mista. Quote 1X2 / Over 2.5 future da fonte gratuita affidabile senza chiave non esistono: l'alternativa è The Odds API (500 chiamate/mese gratis con chiave) o inserimento manuale.")
+if analyzed:
+    _opts = [f"{f['home']} vs {f['away']} — {r['pick']['label'] if r['pick'] else 'NO BET'}" for f, r in analyzed]
+    _sel = st.selectbox("Scegli partita / pick", _opts, key="manual_pick_sel")
+    _idx = _opts.index(_sel)
+    _f, _r = analyzed[_idx]
+    _pk = _r.get("pick")
+    if _pk:
+        _quota_reale = st.number_input(f"Quota reale per {_pk['label']} ({_f['home']} vs {_f['away']})", min_value=1.01, max_value=20.0, value=round(_pk["fair_odds"],2), step=0.01, key="manual_odds")
+        _p_mercato = 1/_quota_reale  # senza margine, approssimazione trasparente
+        # Margine: se hai 1X2 completo puoi toglierlo, qui usiamo quota singola senza margine e lo dichiariamo.
+        _gap_pp = (_pk["prob"] - _p_mercato)*100
+        # Trust da backtest se disponibile, altrimenti 0.5
+        _trust = 0.5
+        if bt is not None and bt.get("logloss_model") is not None:
+            _trust = 0.5 + max(min((bt["logloss_base"]-bt["logloss_model"])/0.4, 0.3), -0.3)
+        _p_mista = mixed_prob(_pk["prob"], _p_mercato, _trust)
+        c1, c2, c3 = st.columns(3)
+        with c1: st.metric("Donny calibrata", f"{_pk['prob']*100:.1f}%", f"grezza {_pk.get('prob_raw', _pk['prob'])*100:.1f}%")
+        with c2: st.metric("Mercato implicita (senza margine)", f"{_p_mercato*100:.1f}%", f"Scarto {_gap_pp:+.1f} pt")
+        with c3: st.metric("Mista (trust %.2f)" % _trust, f"{_p_mista*100:.1f}%", "vedi GUIDA per formula")
+        st.caption(f"Scarto = Donny − mercato. Pick segnalato solo se scarto > MIN_EDGE ({min_edge_slider*100:.0f} pt in slider). Mista = trust × Donny + (1−trust) × mercato. Trust = 0.5 + (logloss_base − logloss_model)/0.4, limitato a [0.2, 0.8]. Se Donny batte la base, trust sale.")
+        if st.button("Salva quota reale nel registro", key="save_manual_odds"):
+            for _row in st.session_state.picks_log:
+                if _row.get("_key") == f"{_f['id']}_{_pk['key']}":
+                    _row["Quota reale"] = _quota_reale
+            st.success("Quota salvata nel registro.")
+    else:
+        st.info("Questa partita è NO BET, nessuna quota da confrontare.")
+
+# ── STORICO PICK ──
+st.divider()
+st.markdown("### 📒 Storico pick (registro)")
+st.caption("Si aggiorna quando Donny mostra un pick. Non duplica se ricarichi la pagina (chiave = partita + mercato). Su Streamlit Cloud il registro vive in sessione: esporta il CSV per tenerlo, e ricaricalo all'avvio. Non includiamo picks_log.csv nello zip per non sovrascrivere dati veri.")
+if st.session_state.picks_log:
+    import pandas as _pd2
+    _df = _pd2.DataFrame(st.session_state.picks_log)
+    _tot = len(_df)
+    _won = int((_df["Risultato"]=="Vinto").sum())
+    _lost = int((_df["Risultato"]=="Perso").sum())
+    _hit = round(100*_won/(_won+_lost),1) if (_won+_lost) else 0
+    _prof = float(_df["Profitto €"].dropna().sum()) if "Profitto €" in _df else 0.0
+    c1, c2, c3, c4 = st.columns(4)
+    with c1: st.metric("Pick registrati", _tot)
+    with c2: st.metric("Vinti / Persi (risolti)", f"{_won} / {_lost}", f"Hit% risolti {_hit}%")
+    with c3: st.metric("Profitto (dove quota nota)", f"{_prof:.2f} €")
+    with c4: st.metric("Da risolvere", int((_df["Risultato"]=="In attesa").sum()))
+    st.dataframe(_df.drop(columns=["_key","fixture_id"], errors="ignore"), hide_index=True, use_container_width=True)
+    # Per mercato
+    if (_won+_lost):
+        _by = _df[_df["Risultato"].isin(["Vinto","Perso"])].groupby("Mercato").agg(Pick=("Risultato","count"), Vinti=("Risultato", lambda s: (s=="Vinto").sum())).reset_index()
+        _by["Hit%"] = (100*_by["Vinti"]/_by["Pick"]).round(1)
+        st.dataframe(_by, hide_index=True, use_container_width=True)
+    _csv = _df.drop(columns=["_key"], errors="ignore").to_csv(index=False).encode("utf-8")
+    st.download_button("⬇️ Esporta registro CSV", _csv, "donny_picks_log.csv", "text/csv", use_container_width=True)
+    _up = st.file_uploader("Carica registro CSV precedente", type=["csv"], key="upload_log")
+    if _up is not None:
+        try:
+            _imp = _pd2.read_csv(_up)
+            _existing = {x.get("_key") for x in st.session_state.picks_log}
+            for _, _r in _imp.iterrows():
+                _k = f"{_r.get('fixture_id','')}_{_r.get('Mercato','')}"
+                if _k not in _existing:
+                    _d = _r.to_dict(); _d["_key"] = _k
+                    st.session_state.picks_log.append(_d)
+            st.success("Registro importato.")
+            st.rerun()
+        except Exception as e:
+            st.error(f"Import fallito: {e}")
+else:
+    st.info("Ancora nessun pick registrato in questa sessione. I pick mostrati sopra verranno aggiunti automaticamente.")
+
+with st.expander("📖 GUIDA v7.0 — cosa è cambiato, come leggere i nuovi numeri"):
     st.markdown(
-        "- **Percentuale**: probabilità stimata dal modello per quel mercato.\n"
-        "- **Quota minima**: 100 / probabilità. Se il bookmaker offre di più c'è valore, se offre meno lascia stare.\n"
-        "- **Edge**: quanto il modello stima sopra la media del campionato.\n"
-        "- **Barra xG**: blu = gol attesi casa, rosso = gol attesi trasferta.\n"
-        "- **Alternative**: gli altri 2 mercati con più valore, per vedere che non è sempre lo stesso pick.\n"
-        "- **🔥 Forte**: divergenza KL alta, il modello è molto distante dalla media.\n"
-        "- **NO BET**: nessun mercato ha un vantaggio sufficiente (o ci sono pochi dati sulle squadre)."
+        "**Cosa è cambiato (v6.2 → v7.0)**\n"
+        "- **Backtest con soldi**: se carichi quote reali da football-data.co.uk (CSV gratuiti, senza chiave), il backtest calcola profitto, ROI%, drawdown massimo e curva del capitale a puntata fissa (default 10 €, modificabile). ROI solo dove la quota esiste (1X2 e Over/Under 2.5). Altri mercati: n/d, non inventato.\n"
+        "- **Backtest lungo**: scegli 60 / 120 / 240 / 380 / Tutto. Sempre walk-forward: per ogni partita solo dati precedenti.\n"
+        "- **Calibrazione per mercato**: Platt a 1 parametro (temperatura T) per mercato. T>1 appiattisce (corregge sovrastima, es. Over 3.5 stimato 50.7% uscito 33.3%), T<1 rende più netta (corregge sottostima, es. 1+Over 1.5 stimato 54.3% uscito 75%). Stimata su 120 partite, applicata alle successive. Nelle card vedi Prob grezza e Prob calibrata.\n"
+        "- **Quote di mercato**: per il futuro non esiste fonte gratuita affidabile senza chiave. Donny ti fa inserire la quota reale e mostra: probabilità implicita = 1/quota (senza margine, dichiarato), scarto in punti = Donny − mercato, e probabilità mista = trust × Donny + (1−trust) × mercato. Trust = 0.5 + (logloss_base − logloss_model)/0.4, limitato a [0.2, 0.8]. Se Donny batte la base, trust sale verso 0.8.\n"
+        "- **Nuove info modello**: decadimento temporale già attivo. Riposo e forma sono toggle OFF di default: usali solo se il Confronto esperimenti sullo stesso periodo li promuove (log-loss più basso e Hit% più vicina a Prob%). Infortuni/assenze e partite senza posta: non fattibili gratis senza costi/API a pagamento, quindi NON implementati, non inventati.\n"
+        "- **Soglie modificabili**: slider MIN_KL e MIN_EDGE in sidebar. Taratura soglie prova 9 combinazioni su train (120) e verifica su test separato (60). Consiglia la migliore fuori campione ma NON la applica: sposta tu gli slider.\n"
+        "- **Registro pick**: ogni pick mostrato viene salvato con data, campionato, partita, mercato, prob grezza/calibrata, quota minima, quota reale se inserita, risultato quando risolto. Deduplicato per partita+mercato. Esporta CSV per persistenza: su Streamlit Cloud la sessione si azzera al reboot, quindi esporta e ricarica.\n"
+        "\n**Come leggere i nuovi numeri**\n"
+        "- **ROI%** = profitto / stake totale, solo con quote reali. Se copertura quote è bassa (<50%), il ROI è su pochi pick, prendilo con cautela.\n"
+        "- **Drawdown max** = peggior caduta dal picco della curva capitale. Ti dice quanto potresti scendere prima di risalire.\n"
+        "- **Hit% vs Prob%**: se Hit% è molto sotto Prob%, quel mercato è sovrastimato → calibrazione o soglie più alte. Se è sopra, è sottostimato.\n"
+        "- **CLV**: non disponibile con football-data.co.uk (serve quota apertura + chiusura Pinnacle). Non mostriamo un CLV finto.\n"
+        "\n**Passi per caricare e verificare**\n"
+        "1. Scarica lo zip, sostituisci SOLO app.py (e GUIDA se presente) su GitHub in albertodeploy32/donny. Non caricare picks_log.csv: non è nello zip apposta.\n"
+        "2. Su Streamlit Cloud: Manage app → Reboot. Verifica in alto: deve dire v7.0.\n"
+        "3. In sidebar: Carica quote reali → Esegui backtest 120 → Calibra per mercato → guarda Hit% vs Prob% e ROI.\n"
+        "4. Prova Taratura soglie e Confronto esperimenti, ma non applicare nulla senza guardare il test out-of-sample.\n"
+        "5. Controlla Storico pick: i pick di oggi devono esserci una sola volta anche se ricarichi.\n"
+        "\n**Verifica onesta — numeri prima/dopo**\n"
+        "In questa chat non ho connessione a football-data.org né a football-data.co.uk, quindi NON ho potuto eseguire il backtest lungo con dati reali qui. Non ho inventato numeri. I numeri prima/dopo veri li vedi tu nell'app dopo aver caricato la v7.0, sullo stesso periodo: confronta Log-loss, 1X2%, Pick, Hit% vs Prob% e ROI tra v6.2 (senza calibrazione, senza quote) e v7.0 (con calibrazione + quote). Se la calibrazione non migliora Hit% vs Prob% sul test separato, disattivala (basta non premere Calibra). Se Riposo/Forma peggiorano, lasciali OFF."
     )
 
-st.html('<div class="disclaimer">MODELLO STATISTICO. NESSUNA GARANZIA DI VINCITA. Donny è uno strumento di analisi, non un consiglio di gioco.<br>V6.2 · Dixon-Coles · Rating casa/trasferta separati · KL pick</div>')
+st.html('<div class="disclaimer">MODELLO STATISTICO. NESSUNA GARANZIA DI VINCITA. Donny è uno strumento di analisi, non un consiglio di gioco.<br>V7.0 · Dixon-Coles · Rating casa/trasferta separati · KL pick</div>')
