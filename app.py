@@ -7,7 +7,7 @@ from itertools import product
 from zoneinfo import ZoneInfo
 
 # ═════════════════════════════════════════════════════════════
-#  DONNY v7.4 — LOGICA
+#  DONNY v7.5 — LOGICA
 #
 #  Fix del problema "sempre gli stessi pick":
 #  1) Rating SEPARATI casa/trasferta: att_h, att_a, dfn_h, dfn_a
@@ -27,7 +27,7 @@ RHO = 0.13          # prima -0.13: segno invertito, distorceva Over/Under
 MAX_G = 10
 MIN_GAMES = 8
 
-# ── PRECISIONE v7.4 ──
+# ── PRECISIONE v7.5 ──
 # Prima: 11/12 pick, 9 forti, Hit 50% vs Prob media 55% = modello troppo ottimista e troppo permissivo.
 # Ora: soglie più severe, probabilità calibrate verso la base, e boost per 1+Over 1.5
 # che nel backtest è il mercato più stabile.
@@ -38,7 +38,7 @@ STRONG_KL = 0.060   # prima 0.045 -> Forte solo se davvero distante dalla media
 PRECISE_MIN_KL = 0.045  # in modalità Precisa
 PRECISE_MIN_EDGE = 0.09
 
-# ── v7.4 ──
+# ── v7.5 ──
 STAKE_DEFAULT = 10.0
 # football-data.co.uk: CSV gratuiti, senza chiave. Codici per lega.
 ODDS_CSV_CODE = {"Serie A": "I1", "Premier League": "E0", "La Liga": "SP1", "Bundesliga": "D1", "Ligue 1": "F1"}
@@ -337,7 +337,7 @@ def _sigmoid(x):
 
 
 def fit_temperatures(samples, bases=None):
-    # v7.4 FIX: calibrazione verso la BASE, non verso 0.5.
+    # v7.5 FIX: calibrazione verso la BASE, non verso 0.5.
     # Vecchio bug v7.1: p_cal = sigmoid(logit(p)/T) spinge verso 0.5.
     # Per Over 4.5 base ~0.20, p=0.27, T=2 -> 0.38 (gonfia invece di ridurre).
     # Nuovo: logit(p_cal) = logit(base) + alpha*(logit(p)-logit(base))
@@ -372,7 +372,7 @@ def fit_temperatures(samples, bases=None):
     return temps
 
 def apply_temperatures(m, temps, base=None):
-    # v7.4: se base non data, usa 0.5 solo come fallback, ma in analyze passiamo sempre base reale.
+    # v7.5: se base non data, usa 0.5 solo come fallback, ma in analyze passiamo sempre base reale.
     if not temps:
         return dict(m)
     if base is None:
@@ -403,7 +403,7 @@ def mixed_prob(p_donny, p_market, trust):
 
 
 def diagnose_odds_join_v73(results, odds_map, fixtures=None):
-    # v7.4: separa storiche da future. results = storiche con risultato. fixtures = future senza risultato (non contano nel tasso).
+    # v7.5: separa storiche da future. results = storiche con risultato. fixtures = future senza risultato (non contano nel tasso).
     # Ritorna: storiche totali, abbinate, tasso sulle storiche, ID risolti/non risolti,
     # 5 esempi join riusciti con quote, nomi non abbinati da entrambi i lati, conteggio fallback.
     from datetime import timedelta
@@ -453,7 +453,7 @@ def diagnose_odds_join_v73(results, odds_map, fixtures=None):
             if odds_map and hn_can and an_can and k in odds_map:
                 found = k; method = "esatto" if delta == 0 else f"data{delta:+d}"
                 break
-        # 2) fallback univoco stessa data + sola casa — v7.4 stringente: vale solo se anche la trasferta NON ha partite nel CSV in ±1 giorno
+        # 2) fallback univoco stessa data + sola casa — v7.5 stringente: vale solo se anche la trasferta NON ha partite nel CSV in ±1 giorno
         # (altrimenti Parma-Inter del 14/12 verrebbe abbinata a Parma-Como del 13/12 solo perché la casa coincide)
         if not found and hn_can and an_can and odds_map:
             _away_has_match = any(abs((dd2 - d).days) <= 1 and (hh == an_can or aa == an_can) for (dd2, hh, aa) in csv_keys)
@@ -563,7 +563,7 @@ def choose_pick_quoted_only(m, base, precise=False, min_kl_override=None, min_ed
         if edge < max(min_edge, _min_edge):
             continue
         score = _kl(p, b) + bonus
-        # v7.4: penalità per mercati estremi mal calibrati (O45, U15) in Precisa: servono più evidenza
+        # v7.5: penalità per mercati estremi mal calibrati (O45, U15) in Precisa: servono più evidenza
         if precise and key in ("O45", "U15"):
             score -= 0.015
         if score < _min_kl:
@@ -590,14 +590,14 @@ def choose_pick(m, base, precise=False, min_kl_override=None, min_edge_override=
     best = None
     ranked = []
     for key, (label, min_p, min_edge, bonus) in MARKETS.items():
-        # v7.4: Under 1.5 escluso da Modalità Precisa — sovrastimato in Tutto v7.2 (34.6% vs 49.8%, scarto -15pt).
+        # v7.5: Under 1.5 escluso da Modalità Precisa — sovrastimato in Tutto v7.2 (34.6% vs 49.8%, scarto -15pt).
         # In modalità Normale resta disponibile. Vedi avviso in app.
         if precise and key == "U15":
             continue
         p = m[key]
         b = base.get(key, 0.5)
         edge = p - b
-        # v7.4 FIX: in Precisa niente pick sotto 35% — un Over 4.5 al 27% non deve battere un 1 al 58% solo per KL
+        # v7.5 FIX: in Precisa niente pick sotto 35% — un Over 4.5 al 27% non deve battere un 1 al 58% solo per KL
         if precise and p < 0.35:
             continue
         if p < min_p:
@@ -717,14 +717,14 @@ _TEAM_ALIASES = {
 _STOP_TOKENS = {"fc","ac","as","ssc","bc","calcio","cfc","cf","us","ss","1907","1909","1908","1910","1898","1899","1900"}
 
 def _canonical_team(s):
-    # v7.4: mai far arrivare 'id:NNN' al join — ritorna vuoto, conteggiato come non risolto
+    # v7.5: mai far arrivare 'id:NNN' al join — ritorna vuoto, conteggiato come non risolto
     if s is None:
         return ""
     _ss = str(s).strip().lower()
     if _ss.startswith("id:") or _ss.startswith("id "):
         return ""
     n = _normalize_name(s)
-    # v7.4: rimuovi suffissi numerici di anno (1913, 1907, 1898...) dai nomi canonical: "parma 1913" -> "parma", "como 1907" -> "como"
+    # v7.5: rimuovi suffissi numerici di anno (1913, 1907, 1898...) dai nomi canonical: "parma 1913" -> "parma", "como 1907" -> "como"
     import re as _re
     n = _re.sub(r"\b(18|19|20)\d{2}\b", "", n)
     n = " ".join(n.split())
@@ -866,7 +866,7 @@ def collect_predictions(results, n_test, temps=None, min_kl=None, min_edge=None,
 
 
 
-# ── v7.4 FILTRO VALORE CONTRO QUOTE REALI ──
+# ── v7.5 FILTRO VALORE CONTRO QUOTE REALI ──
 def devig_probs(odds_list):
     """Probabilità implicite de-vig: normalizza 1/quota a somma 1. odds_list: lista quote."""
     inv = [1.0/o for o in odds_list if o and o > 1.0]
@@ -1083,7 +1083,7 @@ def run_backtest(results, n_test=60, stake=10.0, odds_map=None, temps=None, min_
                 profit_with_odds += profit
                 if pk["key"] in ("1","X","2","O25","U25"):
                     _quoted_with_odds += 1
-                # v7.4: curva cronologica solo sui pick con quota (niente punti piatti)
+                # v7.5: curva cronologica solo sui pick con quota (niente punti piatti)
                 equity.append({"date": pr["date"], "cum_profit": cum_profit, "pick": pk["label"], "won": won})
                 if cum_profit > peak:
                     peak = cum_profit
@@ -1149,7 +1149,7 @@ def run_backtest(results, n_test=60, stake=10.0, odds_map=None, temps=None, min_
         })
     roi = (100*profit_with_odds/tot_stake_odds) if tot_stake_odds else None
     yld = roi  # yield = profitto / stake, stesso di ROI qui a puntata fissa
-    # v7.4: filtro valore + split-half sulla simulazione parallela (preds cronologici)
+    # v7.5: filtro valore + split-half sulla simulazione parallela (preds cronologici)
     try:
         _val_eval = evaluate_value_filter(preds, odds_map, stake=stake) if odds_map is not None else {"sensitivity": [], "split_half": {}}
         _value_sens = _val_eval.get("sensitivity", [])
@@ -1241,7 +1241,7 @@ try:
 except Exception:
     pass
 
-st.set_page_config(page_title="Donny v7.4", page_icon="⚽", layout="wide", initial_sidebar_state="expanded")
+st.set_page_config(page_title="Donny v7.5", page_icon="⚽", layout="wide", initial_sidebar_state="expanded")
 
 API = "https://api.football-data.org/v4"
 TZ = ZoneInfo("Europe/Rome")
@@ -1359,7 +1359,7 @@ def parse_results(matches):
 
 @st.cache_data(ttl=6 * 3600, show_spinner=False)
 def load_league(code, key):
-    # v7.4 FIX: TEAM_NAMES non più via side-effect in funzione cached (su cache hit restava vuoto -> id:NNN).
+    # v7.5 FIX: TEAM_NAMES non più via side-effect in funzione cached (su cache hit restava vuoto -> id:NNN).
     # Ora ritorna team_map e il chiamante fa TEAM_NAMES.update(team_map) a ogni run.
     now = datetime.now(timezone.utc)
     season = now.year if now.month >= 7 else now.year - 1
@@ -1402,6 +1402,260 @@ def load_league(code, key):
         key=lambda x: x["dt"])
     return results, fixtures, prev_ok, team_map
 
+
+# ── v7.5 TEST DAL VIVO (forward test) — MODELLO CONGELATO, solo registrazione ──
+LIVE_TEST_VERSION = "v7.5"
+LIVE_STAKE = 10.0
+LIVE_FIELDS = ["key","match_id","match_datetime","league","home","away","market_key","market_label","market_group","prob_raw","prob_cal","edge_kl","fair_odds","fair_odds_margin","generated_at","app_version","settings","played","played_reason","bookmaker","odds_real","odds_inserted_at","odds_late","odds_history","closing_odds","closing_inserted_at","closing_late","full_odds_1","full_odds_X","full_odds_2","full_odds_O25","full_odds_U25","implied_prob","implied_devig","edge_market","ev","beats_margin","result","score","resolved_at","manual_correction","manual_note"]
+
+def market_group_for_key(k):
+    if k in ("1","X","2"):
+        return "1X2"
+    if k in ("O15","U15","O25","U25","O35","U35","O45","U45"):
+        return "Over/Under"
+    if k in ("GG","NG"):
+        return "GG/NG"
+    return "Combo"
+
+def _supabase_cfg():
+    try:
+        s = st.secrets
+        url = s.get("SUPABASE_URL", "") if hasattr(s, "get") else ""
+        key = s.get("SUPABASE_KEY", "") if hasattr(s, "get") else ""
+        if url and key:
+            return (str(url).rstrip("/"), str(key))
+    except Exception:
+        pass
+    return (None, None)
+
+def supabase_configured():
+    u, k = _supabase_cfg()
+    return bool(u and k)
+
+def supabase_load():
+    """Carica tutti i record live da Supabase. Ritorna (lista, errore_oppure_None)."""
+    url, key = _supabase_cfg()
+    if not url:
+        return ([], "non configurato")
+    try:
+        import requests as _rq
+        r = _rq.get(f"{url}/rest/v1/live_picks?select=*&order=generated_at.asc", headers={"apikey": key, "Authorization": f"Bearer {key}"}, timeout=15)
+        if r.status_code == 200:
+            rows = r.json()
+            out = []
+            for row in rows:
+                rec = {}
+                for f in LIVE_FIELDS:
+                    rec[f] = row.get(f)
+                # odds_history e settings possono arrivare come stringa JSON
+                import json as _js
+                for jf in ("odds_history","settings"):
+                    v = rec.get(jf)
+                    if isinstance(v, str):
+                        try:
+                            rec[jf] = _js.loads(v)
+                        except Exception:
+                            rec[jf] = v
+                out.append(rec)
+            return (out, None)
+        return ([], f"Supabase {r.status_code}: {r.text[:200]}")
+    except Exception as e:
+        return ([], str(e))
+
+def supabase_upsert(rec):
+    url, key = _supabase_cfg()
+    if not url:
+        return False
+    try:
+        import requests as _rq, json as _js, copy as _cp
+        payload = _cp.deepcopy(rec)
+        for jf in ("odds_history","settings"):
+            if not isinstance(payload.get(jf), str):
+                payload[jf] = _js.dumps(payload.get(jf) or {})
+        r = _rq.post(f"{url}/rest/v1/live_picks", headers={"apikey": key, "Authorization": f"Bearer {key}", "Content-Type": "application/json", "Prefer": "resolution=merge-duplicates"}, params={"on_conflict": "key"}, json=payload, timeout=15)
+        return r.status_code in (200, 201, 204)
+    except Exception:
+        return False
+
+def supabase_upsert_many(recs):
+    ok = True
+    for r in recs:
+        if not supabase_upsert(r):
+            ok = False
+    return ok
+
+def live_record_from_pick(f, pk, league_name, precise, min_kl, min_edge):
+    import datetime as _dt
+    _now = _dt.datetime.now(_dt.timezone.utc).isoformat()
+    _p = float(pk.get("prob", 0) or 0)
+    return {"key": f"{f['id']}_{pk['key']}", "match_id": int(f["id"]), "match_datetime": f["dt"].astimezone(_dt.timezone.utc).isoformat(),
+        "league": league_name, "home": f["home"], "away": f["away"], "market_key": pk["key"], "market_label": pk["label"],
+        "market_group": market_group_for_key(pk["key"]), "prob_raw": float(pk.get("prob_raw", _p) or 0), "prob_cal": _p,
+        "edge_kl": float(pk.get("edge", 0) or 0), "fair_odds": round(1/_p, 2) if _p > 0 else None,
+        "fair_odds_margin": round(1.05/_p, 2) if _p > 0 else None, "generated_at": _now, "app_version": LIVE_TEST_VERSION,
+        "settings": {"precisa": bool(precise), "min_kl": float(min_kl), "min_edge": float(min_edge)},
+        "played": None, "played_reason": "", "bookmaker": "", "odds_real": None, "odds_inserted_at": None, "odds_late": False,
+        "odds_history": [], "closing_odds": None, "closing_inserted_at": None, "closing_late": False,
+        "full_odds_1": None, "full_odds_X": None, "full_odds_2": None, "full_odds_O25": None, "full_odds_U25": None,
+        "implied_prob": None, "implied_devig": None, "edge_market": None, "ev": None, "beats_margin": None,
+        "result": "In attesa", "score": "", "resolved_at": None, "manual_correction": False, "manual_note": ""}
+
+def live_upsert_record(recs, new_rec):
+    """Dedup per chiave: stessa chiave = stesso record, aggiornato. Preserva quote, giocato, risultato, storia quote."""
+    for i, old in enumerate(recs):
+        if old.get("key") == new_rec.get("key"):
+            preserved = {k: old.get(k) for k in ("played","played_reason","bookmaker","odds_real","odds_inserted_at","odds_late","odds_history","closing_odds","closing_inserted_at","closing_late","full_odds_1","full_odds_X","full_odds_2","full_odds_O25","full_odds_U25","implied_prob","implied_devig","edge_market","ev","beats_margin","result","score","resolved_at","manual_correction","manual_note")}
+            # Se il risultato era già risolto, non sovrascrivere; se era In attesa, aggiorna i campi modello ma tieni le quote
+            merged = dict(new_rec)
+            merged.update(preserved)
+            # generated_at originale: tieni il primo (il test parte dalla prima generazione)
+            merged["generated_at"] = old.get("generated_at") or new_rec.get("generated_at")
+            # Se il record era già risolto, ricalcola edge/EV solo se quote presenti (già in preserved)
+            recs[i] = merged
+            return (merged, False)
+    recs.append(new_rec)
+    return (new_rec, True)
+
+def live_compute_odds_fields(rec, bookmaker, odds_real, closing_odds, full, now_iso, kickoff_iso):
+    """Calcola tardività, implicita, edge, EV, beats_margin. Non modifica quote già inserite senza traccia: chi chiama deve aver già salvato la storia."""
+    import datetime as _dt
+    def _parse(x):
+        try:
+            return _dt.datetime.fromisoformat(str(x).replace("Z", "+00:00"))
+        except Exception:
+            return None
+    _now = _parse(now_iso); _kick = _parse(kickoff_iso)
+    _late = bool(_now and _kick and _now > _kick)
+    rec["bookmaker"] = bookmaker or ""
+    rec["odds_real"] = float(odds_real) if odds_real else None
+    rec["odds_inserted_at"] = now_iso
+    rec["odds_late"] = _late
+    if closing_odds:
+        rec["closing_odds"] = float(closing_odds)
+        rec["closing_inserted_at"] = now_iso
+        rec["closing_late"] = _late
+    # Full odds
+    for k, fld in (("1","full_odds_1"),("X","full_odds_X"),("2","full_odds_2"),("O25","full_odds_O25"),("U25","full_odds_U25")):
+        v = (full or {}).get(k)
+        rec[fld] = float(v) if v else None
+    p = float(rec.get("prob_cal") or 0)
+    q = rec["odds_real"]
+    if p and q:
+        imp = None; is_devig = False
+        mk = rec.get("market_key")
+        if mk in ("1","X","2") and rec.get("full_odds_1") and rec.get("full_odds_X") and rec.get("full_odds_2"):
+            d = devig_probs([rec["full_odds_1"], rec["full_odds_X"], rec["full_odds_2"]])
+            if d:
+                imp = {"1": d[0], "X": d[1], "2": d[2]}[mk]; is_devig = True
+        elif mk in ("O25","U25") and rec.get("full_odds_O25") and rec.get("full_odds_U25"):
+            d = devig_probs([rec["full_odds_O25"], rec["full_odds_U25"]])
+            if d:
+                imp = d[0] if mk == "O25" else d[1]; is_devig = True
+        if imp is None:
+            imp = 1.0 / q; is_devig = False
+        rec["implied_prob"] = round(float(imp), 4)
+        rec["implied_devig"] = bool(is_devig)
+        rec["edge_market"] = round(float(p - imp), 4)
+        rec["ev"] = round(float(p * q - 1.0), 4)
+        rec["beats_margin"] = bool(q >= (1.05 / p)) if p > 0 else None
+    return rec
+
+def live_resolve_from_results(recs, results):
+    """Risolvi automaticamente dai risultati API. Ritorna numero risolti ora."""
+    import datetime as _dt
+    n = 0
+    by_id = {}
+    for r in results or []:
+        # results: (hid, aid, gh, ga, dt) — non ha fixture id; risolviamo per data+squadre via TEAM_NAMES
+        try:
+            hn = _canonical_team(_resolve_team_name(r[0])); an = _canonical_team(_resolve_team_name(r[1]))
+            by_id[(hn, an)] = r
+        except Exception:
+            continue
+    for rec in recs:
+        if rec.get("result") not in ("In attesa", "", None):
+            continue
+        hn = _canonical_team(rec.get("home", "")); an = _canonical_team(rec.get("away", ""))
+        r = by_id.get((hn, an))
+        if not r:
+            continue
+        gh, ga = r[2], r[3]
+        won = outcome(rec.get("market_key"), gh, ga)
+        rec["result"] = "Vinto" if won else "Perso"
+        rec["score"] = f"{gh}-{ga}"
+        rec["resolved_at"] = _dt.datetime.now(_dt.timezone.utc).isoformat()
+        n += 1
+    return n
+
+def live_dashboard_stats(recs):
+    """Analisi principale: tutti i pick con quota inserita prima del calcio d'inizio (non tardiva). Secondaria: soli giocati."""
+    import math as _m
+    def _stats(rows):
+        # rows: record con quota in-time e risolti
+        n = len(rows); w = sum(1 for r in rows if r.get("result") == "Vinto")
+        hit = (100*w/n) if n else None
+        prob = (100*sum(float(r.get("prob_cal") or 0) for r in rows)/n) if n else None
+        # Profitto: puntata fissa 10, solo con quota
+        profit = 0.0; equity = []; cum = 0.0; peak = 0.0; max_dd = 0.0; streak = 0; max_streak = 0
+        rows_sorted = sorted(rows, key=lambda r: str(r.get("match_datetime") or ""))
+        for r in rows_sorted:
+            q = float(r.get("odds_real") or 0)
+            if not q:
+                continue
+            won = r.get("result") == "Vinto"
+            pf = LIVE_STAKE*(q-1) if won else -LIVE_STAKE
+            profit += pf; cum += pf
+            equity.append(cum)
+            if cum > peak:
+                peak = cum
+            dd = peak - cum
+            if dd > max_dd:
+                max_dd = dd
+            if not won:
+                streak += 1
+                if streak > max_streak:
+                    max_streak = streak
+            else:
+                streak = 0
+        roi = (100*profit/(n*LIVE_STAKE)) if n else None
+        # CLV
+        clvs = []
+        beat = 0; clv_n = 0
+        for r in rows:
+            q = float(r.get("odds_real") or 0); c = float(r.get("closing_odds") or 0)
+            if q and c:
+                clv = q/c - 1.0
+                clvs.append(clv); clv_n += 1
+                if q > c:
+                    beat += 1
+        clv_mean = (100*sum(clvs)/len(clvs)) if clvs else None
+        clv_beat = (100*beat/clv_n) if clv_n else None
+        return {"n": n, "w": w, "hit_pct": round(hit, 1) if hit is not None else None, "prob_pct": round(prob, 1) if prob is not None else None,
+                "profit": round(profit, 2), "roi_pct": round(roi, 1) if roi is not None else None, "drawdown": round(max_dd, 2),
+                "max_streak": max_streak, "clv_mean_pct": round(clv_mean, 2) if clv_mean is not None else None,
+                "clv_beat_pct": round(clv_beat, 1) if clv_beat is not None else None, "clv_n": clv_n}
+    in_time = [r for r in recs if r.get("odds_real") and not r.get("odds_late")]
+    resolved_in_time = [r for r in in_time if r.get("result") in ("Vinto", "Perso")]
+    played_in_time = [r for r in resolved_in_time if r.get("played") is True]
+    # Breakdown per gruppo (solo risolti in-time)
+    by_group = {}
+    for g in ("1X2", "Over/Under", "GG/NG", "Combo"):
+        rows_g = [r for r in resolved_in_time if r.get("market_group") == g]
+        if rows_g:
+            by_group[g] = _stats(rows_g)
+    by_market = {}
+    for r in resolved_in_time:
+        by_market.setdefault(r.get("market_label"), []).append(r)
+    by_market_rows = []
+    for lab, rows_m in sorted(by_market.items(), key=lambda kv: -len(kv[1])):
+        if len(rows_m) >= 5:
+            s = _stats(rows_m)
+            by_market_rows.append({"Mercato": lab, "Pick risolti": s["n"], "Hit %": s["hit_pct"], "Prob. media calibrata %": s["prob_pct"], "Profitto €": s["profit"], "ROI %": s["roi_pct"]})
+    return {"main": _stats(resolved_in_time), "played_only": _stats(played_in_time),
+            "n_registered": len(recs), "n_with_odds_in_time": len(in_time), "n_resolved": len([r for r in recs if r.get("result") in ("Vinto", "Perso")]),
+            "n_with_odds_total": len([r for r in recs if r.get("odds_real")]), "by_group": by_group, "by_market": by_market_rows}
+
+
 # ── SIDEBAR ──
 # Session state per calibrazione / registro / quote
 if "calib_temps" not in st.session_state:
@@ -1414,6 +1668,12 @@ if "odds_info" not in st.session_state:
     st.session_state.odds_info = ""
 if "picks_log" not in st.session_state:
     st.session_state.picks_log = []
+if "live_picks" not in st.session_state:
+    st.session_state.live_picks = []
+if "live_loaded" not in st.session_state:
+    st.session_state.live_loaded = False
+if "bt_params" not in st.session_state:
+    st.session_state.bt_params = None
 if "tune_rows" not in st.session_state:
     st.session_state.tune_rows = None
 if "bt_last" not in st.session_state:
@@ -1421,7 +1681,7 @@ if "bt_last" not in st.session_state:
 
 with st.sidebar:
     st.markdown("### ⚽ Donny")
-    st.caption("v7.4 · Dixon-Coles · KL pick · Calibrazione per mercato")
+    st.caption("v7.5 · Dixon-Coles · KL pick · Calibrazione per mercato · TEST DAL VIVO")
     league_name = st.selectbox("Campionato", list(LEAGUES))
     code = LEAGUES[league_name]
     only_picks = st.toggle("Mostra solo partite con pick", value=False)
@@ -1482,7 +1742,7 @@ if not AF_KEY:
 try:
     with st.spinner("Carico i dati del campionato..."):
         results, fixtures, prev_ok, _team_map = load_league(code, AF_KEY)
-        # v7.4: aggiorna mappa a ogni run anche su cache hit
+        # v7.5: aggiorna mappa a ogni run anche su cache hit
         try:
             TEAM_NAMES.update(_team_map or {})
         except Exception:
@@ -1543,10 +1803,11 @@ if run_bt:
     with st.spinner(f"Walk-forward su {n_test} partite in corso... (può richiedere 1-2 minuti)"):
         bt = run_backtest(results, n_test=n_test, stake=stake, odds_map=odds_map_eff, min_kl=_eff_min_kl, min_edge=_eff_min_edge, precise=precise, use_rest=use_rest, use_form=use_form, use_calibration=use_calibration, quoted_only=quoted_only_toggle)
         st.session_state.bt_last = bt
+        st.session_state.bt_params = {'n_test_sel': n_test_sel, 'n_test': n_test, 'precise': precise, 'quoted_only': quoted_only_toggle, 'use_calibration': use_calibration, 'league': league_name}
 elif st.session_state.bt_last is not None:
     bt = st.session_state.bt_last
 
-# v7.4: metriche ROI solo in Backtest dettagliato, non duplicate in sidebar. In sidebar solo un rimando.
+# v7.5: metriche ROI solo in Backtest dettagliato, non duplicate in sidebar. In sidebar solo un rimando.
 if bt is not None:
     with st.sidebar:
         st.caption(f"Backtest pronto: {bt['n_picks']} pick. Vedi Backtest dettagliato qui sotto per log-loss, ROI, copertura e drawdown.")
@@ -1640,14 +1901,14 @@ avg_xg = (sum(r["lh"] + r["la"] for _, r in analyzed) / max(len(analyzed), 1)) i
 st.html(f"""
 <div class="hero">
   <div>
-    <h1>⚽ Donny <span style="color:#00e676">v7.4</span></h1>
+    <h1>⚽ Donny <span style="color:#00e676">v7.5</span></h1>
     <p>{meta['flag']} {html.escape(league_name)} · Rating casa/trasferta separati · Pick con divergenza KL · Probabilità calibrate · Boost 1 + Over 1.5</p>
   </div>
   <div class="hero-badge">✦ {n_picks} PICK · {n_strong} FORTI</div>
 </div>
 """)
 
-with st.expander("📖 Riconciliazione v7.2 → v7.3 → v7.4: perché i pick sono cambiati (leggere prima di confrontare)"):
+with st.expander("📖 Riconciliazione v7.2 → v7.3 → v7.5: perché i pick sono cambiati (leggere prima di confrontare)"):
         st.markdown("""
 **Numeri da riconciliare (Serie A, Precisa ON, calibrazione ON, 10 €):**
 - v7.2 Tutto: 160 pick, hit 54% vs 52%, 53 pick "1", 26 Under 1.5.
@@ -1695,7 +1956,7 @@ for f, res in analyzed:
     cls = "strong" if pk and pk["strong"] else ("normal" if pk else "nobet")
     if pk:
         tag = "🔥 " if pk["strong"] else ""
-        badge = f'<span class="pick {cls}">{tag}{html.escape(pk["label"])} · {pk["prob"]*100:.0f}%</span><span class="odds">quota min {pk["fair_odds"]:.2f} <span class="edge">· edge +{pk["edge"]*100:.0f}pt</span></span>'
+        badge = f'<span class="pick {cls}">{tag}{html.escape(pk["label"])} · {pk["prob"]*100:.0f}%</span><span class="odds">quota min {pk["fair_odds"]:.2f} · min margine {1.05/pk["prob"]:.2f} · valore non verificabile finche non inserisci quota reale <span class="edge">· edge +{pk["edge"]*100:.0f}pt</span></span>'
         top3 = ""
         if len(res["top3"]) > 1:
             others = " · ".join([f"{x['label']} {x['prob']*100:.0f}%" for x in res["top3"][1:3]])
@@ -1732,27 +1993,38 @@ import textwrap
 _cards_html = "\n".join(textwrap.dedent(c).strip() for c in cards_html)
 st.html(_cards_html)
 
-# ── REGISTRO PICK (deduplicato) ──
-# Aggiungi i pick di oggi al registro, senza duplicare se ricarichi.
-for f, res in analyzed:
-    pk = res.get("pick")
-    if pk:
-        _key = f"{f['id']}_{pk['key']}"
-        if not any(x.get("_key") == _key for x in st.session_state.picks_log):
-            st.session_state.picks_log.append({
-                "_key": _key, "Data": f["dt"].astimezone(TZ).strftime("%Y-%m-%d %H:%M"),
-                "Campionato": league_name, "Partita": f"{f['home']} vs {f['away']}",
-                "Mercato": pk["label"], "Prob grezza %": round(100*pk.get("prob_raw", pk["prob"]),1),
-                "Prob calibrata %": round(100*pk["prob"],1),
-                "Quota minima": round(pk["fair_odds"],2),
-                "Quota reale": None, "Risultato": "In attesa", "Profitto €": None, "fixture_id": f["id"],
-            })
+# ── REGISTRO TEST DAL VIVO v7.5 (deduplicato, modello congelato) ──
+# Registra TUTTI i pick Precisa mostrati, senza eccezioni. Stessa chiave = stesso record, aggiornato.
+# Carica da Supabase una sola volta per sessione (se configurato), altrimenti usa sessione + avviso.
+if not st.session_state.live_loaded:
+    st.session_state.live_loaded = True
+    if supabase_configured():
+        _loaded, _err = supabase_load()
+        if _err is None and _loaded:
+            st.session_state.live_picks = _loaded
+        elif _err:
+            st.session_state["live_load_error"] = _err
+if precise:
+    for f, res in analyzed:
+        pk = res.get("pick")
+        if pk:
+            _rec = live_record_from_pick(f, pk, league_name, precise, _active_kl, _active_edge)
+            _merged, _is_new = live_upsert_record(st.session_state.live_picks, _rec)
+            if supabase_configured():
+                supabase_upsert(_merged)
+            # Compat: tieni anche picks_log legacy per non rompere export vecchi
+            _lk = _merged["key"]
+            if not any(x.get("_key") == _lk for x in st.session_state.picks_log):
+                st.session_state.picks_log.append({"_key": _lk, "Data": f["dt"].astimezone(TZ).strftime("%Y-%m-%d %H:%M"), "Campionato": league_name, "Partita": f"{f['home']} vs {f['away']}", "Mercato": pk["label"], "Prob grezza %": round(100*pk.get("prob_raw", pk["prob"]),1), "Prob calibrata %": round(100*pk["prob"],1), "Quota minima": round(pk["fair_odds"],2), "Quota reale": None, "Risultato": "In attesa", "Profitto €": None, "fixture_id": f["id"]})
 
 # ── BACKTEST DETTAGLIATO (main) ──
 if bt is not None:
     st.divider()
     st.markdown("### 🧪 Backtest dettagliato")
-    st.caption(f"Partite analizzate: {bt.get('n_analyzed','?')} · Intervallo date: {bt.get('date_min','?')} → {bt.get('date_max','?')} · Finestra: {n_test_sel} (Tutto = {len(results)-60} partite: tutte meno le ultime 60 usate per calibrazione walk-forward) · Probabilità mostrata in tabella: {bt.get('prob_label','calibrata')} · Selezione pick: probabilità CALIBRATA (stessa usata per KL/edge), non grezza. Se Hit% ≠ Prob. media, è miscalibrazione, non probabilità diverse.")
+    _bp = st.session_state.get("bt_params") or {}
+    _bp_lab = _bp.get("n_test_sel", n_test_sel)
+    _bp_prec = "Precisa ON" if _bp.get("precise", precise) else "Precisa OFF"
+    st.caption(f"Questi numeri si riferiscono al backtest eseguito con: finestra {_bp_lab} (n={bt.get('n_analyzed','?')}), {_bp_prec}, campionato {_bp.get('league', league_name)}. Se hai cambiato la selezione in sidebar senza rieseguire, i numeri NON sono aggiornati: premi Esegui backtest. Partite analizzate: {bt.get('n_analyzed','?')} · Intervallo date: {bt.get('date_min','?')} → {bt.get('date_max','?')} · Tutto = {len(results)-60} partite (tutte meno le ultime 60 usate per calibrazione walk-forward) · Probabilita mostrata: {bt.get('prob_label','calibrata')} · Selezione pick: probabilita CALIBRATA, non grezza.")
     cA, cB, cC, cD = st.columns(4)
     with cA: st.metric("Log-loss 1X2", f"{bt['logloss_model']:.3f}", f"{bt['logloss_model']-bt['logloss_base']:+.3f} vs media", delta_color="inverse")
     with cB: st.metric("1X2 azzeccato", f"{bt['acc_1x2']*100:.0f}%")
@@ -1770,11 +2042,11 @@ if bt is not None:
     st.caption(f"Puntata fissa {stake:.0f} € a pick. ROI calcolato solo su {bt['n_with_odds']} pick con quota reale in CSV ({bt['odds_coverage']:.0f}% copertura). Altri mercati: profitto non inventato, mostrato come n/d. CLV: non disponibile con football-data.co.uk (serve quota apertura + chiusura Pinnacle).")
     st.dataframe(bt["by_market"], hide_index=True, use_container_width=True)
     # ROI parallelo sui mercati con quota (sempre mostrato, anche se il pick è combo/O45)
-    # v7.4: avviso campione piccolo
+    # v7.5: avviso campione piccolo
     if bt.get("n_with_odds", 0) < 30:
         st.warning(f"⚠️ Campione piccolo: ROI non significativo — ROI principale calcolato su soli {bt.get('n_with_odds',0)} pick con quota (<30). Dai più peso alla simulazione parallela qui sotto (n maggiore) e alla tabella sensibilità filtro valore.")
         st.caption("La simulazione parallela è evidenziata perché ha più pick con quota rispetto al ROI principale.")
-    # v7.4: tabella sensibilità filtro valore + split-half
+    # v7.5: tabella sensibilità filtro valore + split-half
     if bt.get("value_sensitivity"):
         st.markdown("#### 🎯 Filtro valore contro quote reali — tabella di sensibilità (simulazione parallela 1X2 + O/U 2.5)")
         st.caption("Edge valore = probabilità calibrata − probabilità implicita de-vig (1X2: normalizza 1/quota dei 3 segni; O/U 2.5: normalizza la coppia). EV = p × quota − 1. L'edge KL NON è edge contro il bookmaker e non viene mai presentato come tale. n pick sempre visibile accanto a ogni ROI. Default proposto edge ≥ 0.05, dichiarato come ipotesi da validare, non come ottimo dimostrato.")
@@ -1813,9 +2085,9 @@ if bt is not None:
     st.caption("Se Hit% è molto sotto Prob. media%, il modello è sovrastimato su quei mercati: usa Calibrazione per mercato o alza MIN_KL / MIN_EDGE.")
 
 # Diagnostica quote — mostra solo se richiesta
-    # v7.4: statistiche segno "2" per dimensione (bottone: 4 backtest separati, può richiedere 1-2 minuti)
+    # v7.5: statistiche segno "2" per dimensione (bottone: 4 backtest separati, può richiedere 1-2 minuti)
     st.markdown("#### 2️⃣ Statistiche segno \"2\" per dimensione di backtest")
-    st.caption("Correzione v7.4: shrinkage più forte per \"2\" (alpha max 0.7 in calibrazione, walk-forward: solo dati precedenti a ogni partita). Se la sovrastima si conferma su campioni più grandi, la correzione resta; non escludiamo \"2\" da Precisa in v7.4 perché la correzione è già applicata e va verificata. Se dopo la correzione lo scarto resta < -10pt su 240/Tutto, in v7.5 escluderemo \"2\" da Precisa con avviso come Under 1.5.")
+    st.caption("Correzione v7.5: shrinkage più forte per \"2\" (alpha max 0.7 in calibrazione, walk-forward: solo dati precedenti a ogni partita). Se la sovrastima si conferma su campioni più grandi, la correzione resta; non escludiamo \"2\" da Precisa in v7.5 perché la correzione è già applicata e va verificata. Se dopo la correzione lo scarto resta < -10pt su 240/Tutto, in v7.5 escluderemo \"2\" da Precisa con avviso come Under 1.5.")
     if st.button("📊 Calcola statistiche \"2\" per 60 / 120 / 240 / Tutto", key="stats_2_btn"):
         with st.spinner("Calcolo 4 backtest per statistiche \"2\" (può richiedere 1-2 minuti)..."):
             try:
@@ -1825,12 +2097,12 @@ if bt is not None:
                 st.error(f"Statistiche 2 fallite: {e}")
     if st.session_state.get("stats_2_rows"):
         st.dataframe(st.session_state["stats_2_rows"], hide_index=True, use_container_width=True)
-        st.caption("Come leggere: se Hit% è molto sotto Prob. media% su 240/Tutto (scarto < -10pt), la sovrastima è sistematica, non rumore su 60. In v7.4 la calibrazione per \"2\" è già più conservativa (alpha max 0.7).")
+        st.caption("Come leggere: se Hit% è molto sotto Prob. media% su 240/Tutto (scarto < -10pt), la sovrastima è sistematica, non rumore su 60. In v7.5 la calibrazione per \"2\" è già più conservativa (alpha max 0.7).")
 if st.session_state.get("diag_last"):
     st.divider()
-    st.markdown("### 🔍 Diagnostica quote — join modello ↔ CSV (v7.4)")
+    st.markdown("### 🔍 Diagnostica quote — join modello ↔ CSV (v7.5)")
     _d = st.session_state["diag_last"]
-    # Compatibilità: v7.2 usava total_model, v7.4 usa total_storiche
+    # Compatibilità: v7.2 usava total_model, v7.5 usa total_storiche
     _tot = _d.get("total_storiche", _d.get("total_model", 0))
     _match = _d.get("matched", 0)
     _rate = _d.get("match_rate_pct", 0)
@@ -1878,7 +2150,7 @@ if st.session_state.get("compare_rows"):
     st.divider()
     st.markdown("### 🧬 Confronto esperimenti (stesso periodo, 120 partite)")
     st.dataframe(st.session_state["compare_rows"], hide_index=True, use_container_width=True)
-    st.caption("Se +Riposo o +Forma peggiorano log-loss o allontanano Hit% da Prob%, lasciali OFF. In v7.4 sono OFF di default proprio per questo: li attivi solo se il tuo confronto li promuove.")
+    st.caption("Se +Riposo o +Forma peggiorano log-loss o allontanano Hit% da Prob%, lasciali OFF. In v7.5 sono OFF di default proprio per questo: li attivi solo se il tuo confronto li promuove.")
 
 if st.session_state.tune_rows:
     st.divider()
@@ -1920,12 +2192,22 @@ if analyzed:
         with c2: st.metric("Mercato implicita (senza margine)", f"{_p_mercato*100:.1f}%", f"Scarto {_gap_pp:+.1f} pt")
         with c3: st.metric("Mista (trust %.2f)" % _trust, f"{_p_mista*100:.1f}%", "vedi GUIDA per formula")
         st.caption(f"Scarto = Donny − mercato. Pick segnalato solo se scarto > MIN_EDGE ({min_edge_slider*100:.0f} pt in slider). Mista = trust × Donny + (1−trust) × mercato. Trust = 0.5 + (logloss_base − logloss_model)/0.4, limitato a [0.2, 0.8]. Se Donny batte la base, trust sale.")
-        if st.button("Salva quota reale nel registro", key="save_manual_odds"):
-            for _row in st.session_state.picks_log:
-                if _row.get("_key") == f"{_f['id']}_{_pk['key']}":
-                    _row["Quota reale"] = _quota_reale
-            st.success("Quota salvata nel registro.")
-        # v7.4: filtro valore dal vivo con de-vig (solo se inserisci quote reali complete)
+        if st.button("Salva quota reale nel registro test dal vivo", key="save_manual_odds"):
+            import datetime as _dt2
+            _now2 = _dt2.datetime.now(_dt2.timezone.utc).isoformat()
+            for _row in st.session_state.live_picks:
+                if _row.get("key") == f"{_f['id']}_{_pk['key']}":
+                    # Traccia modifica: conserva valore precedente
+                    _hist = list(_row.get("odds_history") or [])
+                    if _row.get("odds_real") is not None:
+                        _hist.append({"quota_precedente": _row.get("odds_real"), "timestamp": _row.get("odds_inserted_at"), "tipo": "quota_reale"})
+                    _row["odds_history"] = _hist
+                    live_compute_odds_fields(_row, _row.get("bookmaker") or "", _quota_reale, None, None, _now2, _f["dt"].astimezone(_dt2.timezone.utc).isoformat())
+                    if supabase_configured():
+                        supabase_upsert(_row)
+                    break
+            st.success("Quota salvata nel registro test dal vivo (con timestamp e marcatura tardiva se dopo calcio d'inizio).")
+        # v7.5: filtro valore dal vivo con de-vig (solo se inserisci quote reali complete)
         st.markdown("#### 🎯 Filtro valore dal vivo (de-vig) — solo se inserisci quote reali complete")
         st.caption("Per 1X2 inserisci le 3 quote; per Over/Under 2.5 inserisci la coppia. Probabilità implicita de-vig: normalizza 1/quota a somma 1. Edge valore = calibrata − implicita de-vig. EV = p × quota − 1. Mostra VALORE solo se edge ≥ 0.03 e calibrata ≥ 0.40. Default proposto edge ≥ 0.05 come ipotesi da validare, non ottimo dimostrato. Se il pick è combo, il valore è non verificabile (nessuna quota CSV).")
         if _pk:
@@ -1969,51 +2251,200 @@ if analyzed:
     else:
         st.info("Questa partita è NO BET, nessuna quota da confrontare.")
 
-# ── STORICO PICK ──
+# ── TEST DAL VIVO v7.5 ──
 st.divider()
-st.markdown("### 📒 Storico pick (registro)")
-st.caption("Si aggiorna quando Donny mostra un pick. Non duplica se ricarichi la pagina (chiave = partita + mercato). Su Streamlit Cloud il registro vive in sessione: esporta il CSV per tenerlo, e ricaricalo all'avvio. Non includiamo picks_log.csv nello zip per non sovrascrivere dati veri.")
-if st.session_state.picks_log:
-    import pandas as _pd2
-    _df = _pd2.DataFrame(st.session_state.picks_log)
-    _tot = len(_df)
-    _won = int((_df["Risultato"]=="Vinto").sum())
-    _lost = int((_df["Risultato"]=="Perso").sum())
-    _hit = round(100*_won/(_won+_lost),1) if (_won+_lost) else 0
-    _prof = float(_df["Profitto €"].dropna().sum()) if "Profitto €" in _df else 0.0
-    c1, c2, c3, c4 = st.columns(4)
-    with c1: st.metric("Pick registrati", _tot)
-    with c2: st.metric("Vinti / Persi (risolti)", f"{_won} / {_lost}", f"Hit% risolti {_hit}%")
-    with c3: st.metric("Profitto (dove quota nota)", f"{_prof:.2f} €")
-    with c4: st.metric("Da risolvere", int((_df["Risultato"]=="In attesa").sum()))
-    st.dataframe(_df.drop(columns=["_key","fixture_id"], errors="ignore"), hide_index=True, use_container_width=True)
-    # Per mercato
-    if (_won+_lost):
-        _by = _df[_df["Risultato"].isin(["Vinto","Perso"])].groupby("Mercato").agg(Pick=("Risultato","count"), Vinti=("Risultato", lambda s: (s=="Vinto").sum())).reset_index()
-        _by["Hit%"] = (100*_by["Vinti"]/_by["Pick"]).round(1)
-        st.dataframe(_by, hide_index=True, use_container_width=True)
-    _csv = _df.drop(columns=["_key"], errors="ignore").to_csv(index=False).encode("utf-8")
-    st.download_button("⬇️ Esporta registro CSV", _csv, "donny_picks_log.csv", "text/csv", use_container_width=True)
-    _up = st.file_uploader("Carica registro CSV precedente", type=["csv"], key="upload_log")
-    if _up is not None:
+st.markdown("### 🧪 Test dal vivo (forward test) — modello congelato v7.5")
+st.caption("Obiettivo dichiarato: almeno 100 pick con quota inserita prima del calcio d'inizio prima di trarre conclusioni sul ROI. Modello, selezione mercati, soglie Precisa (0.045 / 0.090), calibrazione ed esclusione Under 1.5 restano congelati durante il test. Se in futuro cambierà il modello, dovrà partire una nuova coorte di test separata.")
+# Avviso persistenza
+if supabase_configured():
+    st.success("✅ Registro persistente: Supabase configurato. I pick sopravvivono a riavvii e ricaricamenti.")
+    if st.session_state.get("live_load_error"):
+        st.warning(f"Caricamento da Supabase fallito: {st.session_state.get('live_load_error')}. Uso sessione locale: esporta CSV come backup.")
+else:
+    st.error("⚠️ REGISTRO NON PERSISTENTE: persistenza non configurata — i dati andranno persi al riavvio / ricaricamento. Configura Supabase nei Secrets (vedi GUIDA v7.5) oppure esporta il CSV dopo ogni sessione e reimportalo all'avvio. L'app NON finge di salvare.")
+# Risoluzione automatica dai risultati API
+if st.button("🔄 Risolvi pick conclusi dai risultati API", key="resolve_live"):
+    _n = live_resolve_from_results(st.session_state.live_picks, results)
+    if supabase_configured() and _n:
+        supabase_upsert_many(st.session_state.live_picks)
+    st.success(f"Risolti ora: {_n}. I pick risolti restano nel registro e non vengono riscritti.")
+    st.rerun()
+# --- Inserimento / modifica quota per un pick registrato ---
+st.markdown("#### ✏️ Inserisci / modifica quota reale e quota di chiusura")
+st.caption("Campi editabili per ogni pick registrato: bookmaker, quota reale (anche per combo), quota di chiusura (prima del calcio d'inizio o subito dopo, stesso bookmaker se possibile), quote complete del mercato per de-vig. Timestamp automatico. Quote dopo il calcio d'inizio = marcate TARDIVE ed escluse dall'analisi principale (restano visibili). Modifica dopo il calcio d'inizio: conservata traccia (valore precedente + timestamp) in odds_history.")
+if st.session_state.live_picks:
+    _opts_live = []
+    for _r in sorted(st.session_state.live_picks, key=lambda x: str(x.get("match_datetime") or "")):
+        _opts_live.append(f"{str(_r.get('match_datetime',''))[:16]} · {_r.get('home')} vs {_r.get('away')} · {_r.get('market_label')} · {_r.get('result')}")
+    _sel_live = st.selectbox("Scegli pick registrato", _opts_live, key="live_pick_sel")
+    _idx_live = _opts_live.index(_sel_live)
+    _rec_live = sorted(st.session_state.live_picks, key=lambda x: str(x.get("match_datetime") or ""))[_idx_live]
+    # Trova record reale (stesso oggetto) per modifica
+    _rec_live = next((x for x in st.session_state.live_picks if x.get("key") == _rec_live.get("key")), _rec_live)
+    st.caption(f"Pick: {_rec_live.get('market_label')} · Prob calibrata {float(_rec_live.get('prob_cal') or 0)*100:.1f}% · Quota pareggio { _rec_live.get('fair_odds')} · Quota minima con margine { _rec_live.get('fair_odds_margin')} · Generato {_rec_live.get('generated_at','')[:16]} · v{_rec_live.get('app_version')}")
+    _cA, _cB = st.columns(2)
+    with _cA:
+        _bk = st.text_input("Bookmaker", value=str(_rec_live.get("bookmaker") or ""), key="live_bookmaker")
+        _qr = st.number_input("Quota reale trovata (anche per combo)", min_value=1.01, max_value=100.0, value=float(_rec_live.get("odds_real") or 2.0), step=0.01, key="live_odds_real")
+        _qc = st.number_input("Quota di chiusura (stesso bookmaker se possibile, 0 = non inserita)", min_value=0.0, max_value=100.0, value=float(_rec_live.get("closing_odds") or 0.0), step=0.01, key="live_closing")
+        _played = st.selectbox("Giocato sì/no", ["Non indicato", "Sì", "No"], index=0 if _rec_live.get("played") is None else (1 if _rec_live.get("played") is True else 2), key="live_played")
+        _reason = st.text_input("Motivo giocato / non giocato (facoltativo)", value=str(_rec_live.get("played_reason") or ""), key="live_reason")
+    with _cB:
+        st.caption("Quote complete del mercato (facoltative, per de-vig). Per combo lascia vuoto: implicita = 1/quota, dichiarata con aggio.")
+        _f1 = st.number_input("Quota 1 completa", min_value=0.0, max_value=100.0, value=float(_rec_live.get("full_odds_1") or 0.0), step=0.01, key="live_f1")
+        _fx = st.number_input("Quota X completa", min_value=0.0, max_value=100.0, value=float(_rec_live.get("full_odds_X") or 0.0), step=0.01, key="live_fx")
+        _f2 = st.number_input("Quota 2 completa", min_value=0.0, max_value=100.0, value=float(_rec_live.get("full_odds_2") or 0.0), step=0.01, key="live_f2")
+        _fo = st.number_input("Quota Over 2.5 completa", min_value=0.0, max_value=100.0, value=float(_rec_live.get("full_odds_O25") or 0.0), step=0.01, key="live_fo")
+        _fu = st.number_input("Quota Under 2.5 completa", min_value=0.0, max_value=100.0, value=float(_rec_live.get("full_odds_U25") or 0.0), step=0.01, key="live_fu")
+    if st.button("💾 Salva quota / chiusura / giocato", key="save_live_odds"):
+        import datetime as _dt3
+        _now3 = _dt3.datetime.now(_dt3.timezone.utc).isoformat()
+        _hist = list(_rec_live.get("odds_history") or [])
+        if _rec_live.get("odds_real") is not None and float(_rec_live.get("odds_real") or 0) != float(_qr):
+            _hist.append({"quota_precedente": _rec_live.get("odds_real"), "timestamp": _rec_live.get("odds_inserted_at"), "tipo": "quota_reale"})
+        if _rec_live.get("closing_odds") is not None and _qc and float(_rec_live.get("closing_odds") or 0) != float(_qc):
+            _hist.append({"quota_precedente": _rec_live.get("closing_odds"), "timestamp": _rec_live.get("closing_inserted_at"), "tipo": "chiusura"})
+        _rec_live["odds_history"] = _hist
+        _full = {}
+        if _f1: _full["1"] = _f1
+        if _fx: _full["X"] = _fx
+        if _f2: _full["2"] = _f2
+        if _fo: _full["O25"] = _fo
+        if _fu: _full["U25"] = _fu
+        live_compute_odds_fields(_rec_live, _bk, _qr, (_qc if _qc else None), _full, _now3, str(_rec_live.get("match_datetime") or ""))
+        _rec_live["played"] = (True if _played == "Sì" else (False if _played == "No" else None))
+        _rec_live["played_reason"] = _reason or ""
+        if supabase_configured():
+            _ok = supabase_upsert(_rec_live)
+            st.success(f"Salvato {'su Supabase' if _ok else 'solo in sessione (Supabase non ha confermato)'}: quota {_qr:.2f}, tardiva={'SÌ' if _rec_live.get('odds_late') else 'NO'}, edge mercato {(_rec_live.get('edge_market') or 0)*100:+.1f} pt, EV {(_rec_live.get('ev') or 0)*100:+.1f}%, supera margine={'SÌ' if _rec_live.get('beats_margin') else 'NO'}. Implicita {'de-vig' if _rec_live.get('implied_devig') else '1/quota (include aggio)'}: {(_rec_live.get('implied_prob') or 0)*100:.1f}%.")
+        else:
+            st.success(f"Salvato solo in sessione (persistenza non configurata): quota {_qr:.2f}, tardiva={'SÌ' if _rec_live.get('odds_late') else 'NO'}. Esporta CSV come backup.")
+        st.rerun()
+    # Correzione manuale risultato
+    st.markdown("##### ✏️ Correzione manuale risultato (marcata come tale)")
+    _cM1, _cM2, _cM3 = st.columns(3)
+    with _cM1:
+        _corr = st.selectbox("Risultato corretto", ["Lascia invariato", "Vinto", "Perso"], key="live_corr")
+    with _cM2:
+        _score_corr = st.text_input("Punteggio corretto (es. 2-1)", value=str(_rec_live.get("score") or ""), key="live_score_corr")
+    with _cM3:
+        _note_corr = st.text_input("Nota correzione", value="", key="live_note_corr")
+    if st.button("Salva correzione manuale", key="save_live_corr"):
+        if _corr != "Lascia invariato":
+            _rec_live["result"] = _corr
+            _rec_live["score"] = _score_corr
+            _rec_live["manual_correction"] = True
+            _rec_live["manual_note"] = _note_corr or "correzione manuale"
+            import datetime as _dt4
+            _rec_live["resolved_at"] = _dt4.datetime.now(_dt4.timezone.utc).isoformat()
+            if supabase_configured():
+                supabase_upsert(_rec_live)
+            st.success("Correzione manuale salvata e marcata come tale.")
+            st.rerun()
+else:
+    st.info("Ancora nessun pick Precisa registrato. I pick mostrati nelle card sopra verranno registrati automaticamente (solo con Precisa ON).")
+# --- Dashboard ---
+st.markdown("#### 📊 Dashboard test dal vivo")
+if st.session_state.live_picks:
+    _st = live_dashboard_stats(st.session_state.live_picks)
+    _first = min([str(r.get("generated_at") or "") for r in st.session_state.live_picks if r.get("generated_at")], default="")
+    st.caption(f"Data inizio test: {_first[:10] if _first else '—'} (prima generazione registrata) · Versione test: {LIVE_TEST_VERSION} · Puntata simulata fissa {LIVE_STAKE:.0f} €")
+    _m = _st["main"]; _pl = _st["played_only"]
+    cD1, cD2, cD3, cD4 = st.columns(4)
+    with cD1: st.metric("Pick registrati", _st["n_registered"])
+    with cD2: st.metric("Con quota in tempo", _st["n_with_odds_in_time"], f"totale con quota {_st['n_with_odds_total']}")
+    with cD3: st.metric("Risolti", _st["n_resolved"])
+    with cD4: st.metric("Hit% vs Prob% (principale)", f"{_m['hit_pct']}%" if _m["hit_pct"] is not None else "—", f"prob {_m['prob_pct']}%" if _m["prob_pct"] is not None else "")
+    cD5, cD6, cD7, cD8 = st.columns(4)
+    with cD5: st.metric("Profitto (principale)", f"{_m['profit']:.2f} €")
+    with cD6: st.metric("ROI (principale)", f"{_m['roi_pct']}%" if _m["roi_pct"] is not None else "—")
+    with cD7: st.metric("Drawdown max", f"{_m['drawdown']:.2f} €", f"sconfitte consec. {_m['max_streak']}")
+    with cD8: st.metric("CLV medio", f"{_m['clv_mean_pct']}%" if _m["clv_mean_pct"] is not None else "—", f"batte chiusura {_m['clv_beat_pct']}%" if _m["clv_beat_pct"] is not None else f"n CLV {_m['clv_n']}")
+    st.caption(f"Secondaria (soli giocati, in-time e risolti): n={_pl['n']}, hit {_pl['hit_pct']}%, ROI {_pl['roi_pct']}%, profitto {_pl['profit']:.2f} €. Analisi principale = tutti i pick con quota in tempo, non solo giocati.")
+    # Avvisi campione piccolo
+    _nr = _m["n"]
+    if _nr < 30:
+        st.warning(f"⚠️ Campione piccolo: {_nr} pick risolti con quota in tempo (<30) — NESSUNA CONCLUSIONE POSSIBILE su ROI, hit o CLV.")
+    elif _nr < 100:
+        st.warning(f"⚠️ Indicazioni preliminari: {_nr} pick risolti con quota in tempo (<100). Obiettivo: almeno 100 pick con quota prima di trarre conclusioni sul ROI.")
+    else:
+        st.success(f"✅ Campione ≥100 pick risolti con quota in tempo ({_nr}): si può iniziare a leggere ROI e CLV con cautela.")
+    st.caption("CLV% = quota inserita / quota chiusura − 1. CLV medio e % che batte la chiusura sono la misura più rapida per capire se c'è vantaggio anche con pochi pick.")
+    if _st["by_group"]:
+        st.markdown("##### Breakdown per gruppo di mercato (solo risolti in-time)")
+        import pandas as _pd3
+        _rows_g = []
+        for _g, _s in _st["by_group"].items():
+            _rows_g.append({"Gruppo": _g, "Pick risolti": _s["n"], "Hit %": _s["hit_pct"], "Prob. media calibrata %": _s["prob_pct"], "Profitto €": _s["profit"], "ROI %": _s["roi_pct"], "CLV medio %": _s["clv_mean_pct"]})
+        st.dataframe(_rows_g, hide_index=True, use_container_width=True)
+    if _st["by_market"]:
+        st.markdown("##### Breakdown per singolo mercato (almeno 5 pick risolti)")
+        st.dataframe(_st["by_market"], hide_index=True, use_container_width=True)
+    # Tabella registro completo
+    st.markdown("##### Registro completo (tutti i pick, anche tardivi e senza quota)")
+    import pandas as _pd4
+    _df_live = _pd4.DataFrame(st.session_state.live_picks)
+    # Mostra colonne leggibili, senza history JSON lungo
+    _cols = [c for c in ["match_datetime","league","home","away","market_label","market_group","prob_raw","prob_cal","edge_kl","fair_odds","fair_odds_margin","bookmaker","odds_real","odds_inserted_at","odds_late","closing_odds","implied_prob","implied_devig","edge_market","ev","beats_margin","played","played_reason","result","score","generated_at","app_version"] if c in _df_live.columns]
+    st.dataframe(_df_live[_cols], hide_index=True, use_container_width=True)
+    st.caption("Quote tardive (odds_late = True) sono escluse dall'analisi principale ma restano visibili qui. Per le combo, implied_prob = 1/quota (include aggio) se non hai inserito quote complete; con quote complete è de-vig.")
+    # Export / Import CSV completo
+    _csv_live = _pd4.DataFrame(st.session_state.live_picks).to_csv(index=False).encode("utf-8")
+    st.download_button("⬇️ Esporta registro test dal vivo (CSV completo)", _csv_live, "donny_live_test_v7.5.csv", "text/csv", use_container_width=True)
+    _up_live = st.file_uploader("Importa registro test dal vivo (CSV completo)", type=["csv"], key="upload_live")
+    if _up_live is not None:
         try:
-            _imp = _pd2.read_csv(_up)
-            _existing = {x.get("_key") for x in st.session_state.picks_log}
+            _imp = _pd4.read_csv(_up_live)
+            _existing = {x.get("key") for x in st.session_state.live_picks}
+            _added = 0
+            import json as _js2, ast as _ast
             for _, _r in _imp.iterrows():
-                _k = f"{_r.get('fixture_id','')}_{_r.get('Mercato','')}"
-                if _k not in _existing:
-                    _d = _r.to_dict(); _d["_key"] = _k
-                    st.session_state.picks_log.append(_d)
-            st.success("Registro importato.")
+                _d = _r.to_dict()
+                _k = str(_d.get("key") or f"{_d.get('match_id')}_{_d.get('market_key')}")
+                if _k in _existing:
+                    continue
+                # Normalizza tipi
+                for _f in ("prob_raw","prob_cal","edge_kl","fair_odds","fair_odds_margin","odds_real","closing_odds","implied_prob","edge_market","ev"):
+                    try:
+                        _d[_f] = float(_d[_f]) if _d.get(_f) not in (None, "", "nan") and str(_d.get(_f)) != "nan" else None
+                    except Exception:
+                        _d[_f] = None
+                for _b in ("odds_late","closing_late","implied_devig","beats_margin","manual_correction"):
+                    v = _d.get(_b)
+                    _d[_b] = (str(v).lower() in ("true","1","yes","vero")) if v not in (None, "", "nan") else False
+                for _pl2 in ("played",):
+                    v = _d.get(_pl2)
+                    _d[_pl2] = (True if str(v).lower() in ("true","1","yes") else (False if str(v).lower() in ("false","0","no") else None))
+                # odds_history / settings da stringa JSON se presenti
+                for _jf in ("odds_history","settings"):
+                    v = _d.get(_jf)
+                    if isinstance(v, str):
+                        try:
+                            _d[_jf] = _js2.loads(v)
+                        except Exception:
+                            try:
+                                _d[_jf] = _ast.literal_eval(v)
+                            except Exception:
+                                _d[_jf] = []
+                _d["key"] = _k
+                for _ff in LIVE_FIELDS:
+                    if _ff not in _d:
+                        _d[_ff] = None
+                st.session_state.live_picks.append(_d)
+                _existing.add(_k); _added += 1
+            if supabase_configured() and _added:
+                supabase_upsert_many(st.session_state.live_picks)
+            st.success(f"Importati {_added} nuovi record (duplicati per chiave ignorati).")
             st.rerun()
         except Exception as e:
             st.error(f"Import fallito: {e}")
 else:
-    st.info("Ancora nessun pick registrato in questa sessione. I pick mostrati sopra verranno aggiunti automaticamente.")
+    st.info("Ancora nessun pick nel test dal vivo.")
 
-with st.expander("📖 GUIDA v7.4 — cosa è cambiato, come leggere i nuovi numeri"):
+
+with st.expander("📖 GUIDA v7.5 — TEST DAL VIVO, persistenza Supabase, come leggere i numeri"):
     st.markdown(
-        "**Cosa è cambiato (v6.2 → v7.4)**\n"
+        "**Cosa è cambiato (v6.2 → v7.5)**\n"
         "- **Backtest con soldi**: se carichi quote reali da football-data.co.uk (CSV gratuiti, senza chiave), il backtest calcola profitto, ROI%, drawdown massimo e curva del capitale a puntata fissa (default 10 €, modificabile). ROI solo dove la quota esiste (1X2 e Over/Under 2.5). Altri mercati: n/d, non inventato.\n"
         "- **Backtest lungo**: scegli 60 / 120 / 240 / 380 / Tutto. Sempre walk-forward: per ogni partita solo dati precedenti.\n"
         "- **Calibrazione per mercato**: Platt a 1 parametro (temperatura T) per mercato. T>1 appiattisce (corregge sovrastima, es. Over 3.5 stimato 50.7% uscito 33.3%), T<1 rende più netta (corregge sottostima, es. 1+Over 1.5 stimato 54.3% uscito 75%). Stimata su 120 partite, applicata alle successive. Nelle card vedi Prob grezza e Prob calibrata.\n"
@@ -2028,12 +2459,12 @@ with st.expander("📖 GUIDA v7.4 — cosa è cambiato, come leggere i nuovi num
         "- **CLV**: non disponibile con football-data.co.uk (serve quota apertura + chiusura Pinnacle). Non mostriamo un CLV finto.\n"
         "\n**Passi per caricare e verificare**\n"
         "1. Scarica lo zip, sostituisci SOLO app.py (e GUIDA se presente) su GitHub in albertodeploy32/donny. Non caricare picks_log.csv: non è nello zip apposta.\n"
-        "2. Su Streamlit Cloud: Manage app → Reboot. Verifica in alto: deve dire v7.4.\n"
+        "2. Su Streamlit Cloud: Manage app → Reboot. Verifica in alto: deve dire v7.5.\n"
         "3. In sidebar: Carica quote reali → Esegui backtest 120 → Calibra per mercato → guarda Hit% vs Prob% e ROI.\n"
         "4. Prova Taratura soglie e Confronto esperimenti, ma non applicare nulla senza guardare il test out-of-sample.\n"
         "5. Controlla Storico pick: i pick di oggi devono esserci una sola volta anche se ricarichi.\n"
         "\n**Verifica onesta — numeri prima/dopo**\n"
-        "In questa chat non ho connessione a football-data.org né a football-data.co.uk, quindi NON ho potuto eseguire il backtest lungo con dati reali qui. Non ho inventato numeri. I numeri prima/dopo veri li vedi tu nell'app dopo aver caricato la v7.4, sullo stesso periodo: confronta Log-loss, 1X2%, Pick, Hit% vs Prob% e ROI tra v6.2 (senza calibrazione, senza quote) e v7.4 (con calibrazione + quote). Se la calibrazione non migliora Hit% vs Prob% sul test separato, disattivala (basta non premere Calibra). Se Riposo/Forma peggiorano, lasciali OFF."
+        "In questa chat non ho connessione a football-data.org né a football-data.co.uk, quindi NON ho potuto eseguire il backtest lungo con dati reali qui. Non ho inventato numeri. I numeri prima/dopo veri li vedi tu nell'app dopo aver caricato la v7.5, sullo stesso periodo: confronta Log-loss, 1X2%, Pick, Hit% vs Prob% e ROI tra v6.2 (senza calibrazione, senza quote) e v7.5 (con calibrazione + quote). Se la calibrazione non migliora Hit% vs Prob% sul test separato, disattivala (basta non premere Calibra). Se Riposo/Forma peggiorano, lasciali OFF."
     )
 
-st.html('<div class="disclaimer">MODELLO STATISTICO. NESSUNA GARANZIA DI VINCITA. Donny è uno strumento di analisi, non un consiglio di gioco.<br>V7.4 · Dixon-Coles · Rating casa/trasferta separati · KL pick</div>')
+st.html('<div class="disclaimer">MODELLO STATISTICO. NESSUNA GARANZIA DI VINCITA. Donny è uno strumento di analisi, non un consiglio di gioco.<br>V7.5 · Dixon-Coles · Rating casa/trasferta separati · KL pick</div>')
