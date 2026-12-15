@@ -7,7 +7,7 @@ from itertools import product
 from zoneinfo import ZoneInfo
 
 # ═════════════════════════════════════════════════════════════
-#  DONNY v7.2 — LOGICA
+#  DONNY v7.3 — LOGICA
 #
 #  Fix del problema "sempre gli stessi pick":
 #  1) Rating SEPARATI casa/trasferta: att_h, att_a, dfn_h, dfn_a
@@ -27,7 +27,7 @@ RHO = 0.13          # prima -0.13: segno invertito, distorceva Over/Under
 MAX_G = 10
 MIN_GAMES = 8
 
-# ── PRECISIONE v7.2 ──
+# ── PRECISIONE v7.3 ──
 # Prima: 11/12 pick, 9 forti, Hit 50% vs Prob media 55% = modello troppo ottimista e troppo permissivo.
 # Ora: soglie più severe, probabilità calibrate verso la base, e boost per 1+Over 1.5
 # che nel backtest è il mercato più stabile.
@@ -38,7 +38,7 @@ STRONG_KL = 0.060   # prima 0.045 -> Forte solo se davvero distante dalla media
 PRECISE_MIN_KL = 0.045  # in modalità Precisa
 PRECISE_MIN_EDGE = 0.09
 
-# ── v7.2 ──
+# ── v7.3 ──
 STAKE_DEFAULT = 10.0
 # football-data.co.uk: CSV gratuiti, senza chiave. Codici per lega.
 ODDS_CSV_CODE = {"Serie A": "I1", "Premier League": "E0", "La Liga": "SP1", "Bundesliga": "D1", "Ligue 1": "F1"}
@@ -47,6 +47,73 @@ USE_REST_DEFAULT = False
 USE_FORM_DEFAULT = False
 # Nomi squadre per matching quote (popolato in load_league)
 TEAM_NAMES = {}
+
+STATIC_TEAM_NAMES_BY_ID = {
+    # Fallback ultima risorsa se /teams fallisce. Primario resta /teams + payload partite.
+    # ID verificati dall'esempio diagnostica v7.2: 115 = Udinese (udinese vs como), 7397 = Como.
+    115: "Udinese Calcio", 7397: "Como 1907",
+    108: "FC Internazionale Milano", 98: "AC Milan", 109: "Juventus FC", 113: "SSC Napoli",
+    100: "AS Roma", 110: "SS Lazio", 102: "Atalanta BC", 99: "ACF Fiorentina",
+    103: "Bologna FC 1909", 107: "Genoa CFC", 104: "Cagliari Calcio", 112: "Parma Calcio 1913",
+    101: "US Sassuolo Calcio", 105: "US Lecce", 106: "Hellas Verona FC", 111: "Empoli FC",
+    114: "AC Monza", 116: "Venezia FC", 117: "Pisa SC", 118: "US Cremonese",
+    # Premier League (football-data.org)
+    65: "Manchester City FC", 66: "Manchester United FC", 73: "Tottenham Hotspur FC",
+    61: "Chelsea FC", 64: "Liverpool FC", 57: "Arsenal FC", 62: "Everton FC",
+    63: "Fulham FC", 67: "Newcastle United FC", 68: "Norwich City FC",
+    70: "Southampton FC", 71: "Leicester City FC", 72: "Sunderland AFC",
+    74: "West Bromwich Albion FC", 76: "Wolverhampton Wanderers FC",
+    77: "Crystal Palace FC", 78: "Brighton & Hove Albion FC", 79: "Brentford FC",
+    80: "AFC Bournemouth", 81: "Nottingham Forest FC", 82: "Aston Villa FC",
+    83: "Leeds United FC", 84: "Burnley FC",
+    # La Liga
+    86: "Real Madrid CF", 81: "FC Barcelona", 92: "Real Sociedad de Fútbol",
+    94: "Sevilla FC", 95: "Valencia CF", 96: "Villarreal CF", 97: "Athletic Club",
+    90: "Real Betis Balompié", 91: "Getafe CF", 93: "RC Celta de Vigo",
+    89: "RCD Espanyol de Barcelona", 88: "CA Osasuna", 87: "RCD Mallorca",
+    # Bundesliga
+    5: "FC Bayern München", 4: "Borussia Dortmund", 6: "RB Leipzig",
+    7: "Bayer 04 Leverkusen", 9: "VfB Stuttgart", 10: "Eintracht Frankfurt",
+    11: "Borussia Mönchengladbach", 12: "SC Freiburg", 13: "VfL Wolfsburg",
+    14: "TSG 1899 Hoffenheim", 15: "SV Werder Bremen", 16: "FC Augsburg",
+    17: "1. FC Köln", 18: "1. FC Union Berlin", 19: "VfL Bochum 1848",
+    # Ligue 1
+    524: "Paris Saint-Germain", 525: "Olympique de Marseille", 526: "Olympique Lyonnais",
+    527: "AS Monaco FC", 528: "LOSC Lille", 529: "Stade Rennais FC",
+    530: "OGC Nice", 531: "RC Lens", 532: "Stade de Reims",
+}
+
+
+def _resolve_team_name(tid):
+    # MAI restituire "id:NNN" — se non risolto, stringa vuota, conteggiato come non risolto in diagnostica
+    if tid is None:
+        return ""
+    v = TEAM_NAMES.get(tid, "")
+    if v and not str(v).strip().lower().startswith("id:"):
+        return str(v)
+    # fallback statico ID -> nome (solo se endpoint squadre non ha popolato)
+    v2 = STATIC_TEAM_NAMES_BY_ID.get(tid, "")
+    if v2:
+        return v2
+    return ""
+
+def _extract_team_names(matches):
+    # Conserva sempre sia ID sia nome da ogni payload partite. Preferisce name, fallback shortName.
+    out = {}
+    for m in matches or []:
+        for side in ("homeTeam", "awayTeam"):
+            try:
+                tm = m.get(side) or {}
+                tid = tm.get("id")
+                if tid is None:
+                    continue
+                nm = (tm.get("name") or "").strip() or (tm.get("shortName") or "").strip()
+                if nm:
+                    out[tid] = nm
+            except Exception:
+                continue
+    return out
+
 
 # chiave: (etichetta, probabilità minima assoluta, edge minimo assoluto)
 # (etichetta, prob minima, edge minimo, bonus KL)
@@ -270,7 +337,7 @@ def _sigmoid(x):
 
 
 def fit_temperatures(samples, bases=None):
-    # v7.2 FIX: calibrazione verso la BASE, non verso 0.5.
+    # v7.3 FIX: calibrazione verso la BASE, non verso 0.5.
     # Vecchio bug v7.1: p_cal = sigmoid(logit(p)/T) spinge verso 0.5.
     # Per Over 4.5 base ~0.20, p=0.27, T=2 -> 0.38 (gonfia invece di ridurre).
     # Nuovo: logit(p_cal) = logit(base) + alpha*(logit(p)-logit(base))
@@ -305,7 +372,7 @@ def fit_temperatures(samples, bases=None):
     return temps
 
 def apply_temperatures(m, temps, base=None):
-    # v7.2: se base non data, usa 0.5 solo come fallback, ma in analyze passiamo sempre base reale.
+    # v7.3: se base non data, usa 0.5 solo come fallback, ma in analyze passiamo sempre base reale.
     if not temps:
         return dict(m)
     if base is None:
@@ -335,50 +402,141 @@ def mixed_prob(p_donny, p_market, trust):
     return trust * p_donny + (1-trust) * p_market
 
 
-def diagnose_odds_join(results, odds_map):
-    # Ritorna dict con match_rate, esempi non abbinati, copertura pick per mercati con quota.
-    # results: lista di (hid, aid, gh, ga, dt). odds_map: dict {(date, home_canonical, away_canonical): odds}
-    total = len(results)
-    matched = 0
-    unmatched = []
-    # Per diagnostica: servono nomi esatti da entrambe le fonti. TEAM_NAMES ha nomi API, odds_map ha chiavi canonical.
-    # Per gli unmatched, mostriamo nome API + canonical API vs esempio CSV con stessa data.
-    # Costruiamo indice CSV per data per suggerire candidati.
+def diagnose_odds_join_v73(results, odds_map, fixtures=None):
+    # v7.3: separa storiche da future. results = storiche con risultato. fixtures = future senza risultato (non contano nel tasso).
+    # Ritorna: storiche totali, abbinate, tasso sulle storiche, ID risolti/non risolti,
+    # 5 esempi join riusciti con quote, nomi non abbinati da entrambi i lati, conteggio fallback.
     from datetime import timedelta
+    import difflib
+    total_hist = len(results)
+    matched = 0
+    id_resolved = 0
+    id_unresolved = 0
+    seen_ids = set()
+    matched_examples = []
+    unmatched_names_model = set()
+    unmatched_names_csv = set()
+    unmatched_rows = []
+    csv_keys = set(odds_map.keys()) if odds_map else set()
     csv_by_date = {}
+    csv_names_all = set()
     if odds_map:
         for (dd, hh, aa) in odds_map.keys():
             csv_by_date.setdefault(dd, []).append((hh, aa))
+            csv_names_all.add(hh); csv_names_all.add(aa)
+    model_names_all = set()
+    fuzzy_count = 0
+    home_only_count = 0
     for (hid, aid, gh, ga, dt) in results:
-        hn_api = TEAM_NAMES.get(hid, f"id:{hid}")
-        an_api = TEAM_NAMES.get(aid, f"id:{aid}")
-        hn_can = _canonical_team(hn_api)
-        an_can = _canonical_team(an_api)
+        for tid in (hid, aid):
+            if tid not in seen_ids:
+                seen_ids.add(tid)
+                if _resolve_team_name(tid):
+                    id_resolved += 1
+                else:
+                    id_unresolved += 1
+        hn_api = _resolve_team_name(hid)
+        an_api = _resolve_team_name(aid)
+        hn_can = _canonical_team(hn_api) if hn_api else ""
+        an_can = _canonical_team(an_api) if an_api else ""
+        if hn_can:
+            model_names_all.add(hn_can)
+        if an_can:
+            model_names_all.add(an_can)
         d = dt.date() if hasattr(dt, "date") else dt
         found = None
+        method = ""
+        # 1) esatto data +-3 giorni + coppia
         for delta in (0, 1, -1, 2, -2, 3, -3):
             k = (d + timedelta(days=delta), hn_can, an_can)
-            if odds_map and k in odds_map:
-                found = k
+            if odds_map and hn_can and an_can and k in odds_map:
+                found = k; method = "esatto" if delta == 0 else f"data{delta:+d}"
                 break
+        # 2) fallback univoco stessa data + sola casa
+        if not found and hn_can and odds_map:
+            cands = []
+            for delta in (0, 1, -1):
+                dd = d + timedelta(days=delta)
+                for (dd2, hh, aa) in csv_keys:
+                    if dd2 == dd and hh == hn_can:
+                        cands.append((dd2, hh, aa))
+            uniq = list(set(cands))
+            if len(uniq) == 1:
+                found = uniq[0]; method = "solo-casa-univoco"; home_only_count += 1
+        # 3) fuzzy alta soglia >=0.90, solo se univoco, conteggiato
+        if not found and hn_can and an_can and odds_map:
+            best = None; best_score = 0
+            for (dd, hh, aa) in csv_keys:
+                if abs((dd - d).days) <= 1:
+                    s1 = difflib.SequenceMatcher(None, hn_can, hh).ratio()
+                    s2 = difflib.SequenceMatcher(None, an_can, aa).ratio()
+                    sc = (s1 + s2) / 2
+                    if sc > best_score:
+                        best_score = sc; best = (dd, hh, aa)
+            if best and best_score >= 0.90:
+                # verifica unicità: nessun altro sopra 0.90
+                count90 = 0
+                for (dd, hh, aa) in csv_keys:
+                    if abs((dd - d).days) <= 1:
+                        sc = (difflib.SequenceMatcher(None, hn_can, hh).ratio() + difflib.SequenceMatcher(None, an_can, aa).ratio()) / 2
+                        if sc >= 0.90:
+                            count90 += 1
+                if count90 == 1:
+                    found = best; method = f"fuzzy{best_score:.2f}"; fuzzy_count += 1
         if found:
             matched += 1
-        else:
-            if len(unmatched) < 10:
-                # candidati CSV stessa data
-                cands = csv_by_date.get(d, [])[:3]
-                cand_str = "; ".join([f"{h} vs {a}" for h, a in cands]) if cands else "nessuna partita CSV in quella data"
-                unmatched.append({
-                    "Data modello": d.isoformat(),
-                    "Casa API (esatto)": hn_api,
-                    "Trasferta API (esatto)": an_api,
+            if len(matched_examples) < 5:
+                _odds = odds_map.get(found, {}) if odds_map else {}
+                matched_examples.append({
+                    "Data": found[0].isoformat(),
+                    "Casa (API)": hn_api or f"ID {hid} non risolto",
+                    "Trasferta (API)": an_api or f"ID {aid} non risolto",
                     "Casa canonical": hn_can,
                     "Trasferta canonical": an_can,
+                    "Metodo": method,
+                    "Quota 1": _odds.get("1"), "Quota X": _odds.get("X"), "Quota 2": _odds.get("2"),
+                    "Quota O2.5": _odds.get("O25"), "Quota U2.5": _odds.get("U25"),
+                    "Risultato": f"{gh}-{ga}",
+                })
+        else:
+            if hn_can:
+                unmatched_names_model.add(hn_can)
+            if an_can:
+                unmatched_names_model.add(an_can)
+            if len(unmatched_rows) < 10:
+                cands = csv_by_date.get(d, [])[:3]
+                cand_str = "; ".join([f"{h} vs {a}" for h, a in cands]) if cands else "nessuna partita CSV in quella data"
+                unmatched_rows.append({
+                    "Data modello": d.isoformat(),
+                    "Casa API (esatto)": hn_api if hn_api else f"ID {hid} NON RISOLTO",
+                    "Trasferta API (esatto)": an_api if an_api else f"ID {aid} NON RISOLTO",
+                    "Casa canonical": hn_can or "(vuoto)",
+                    "Trasferta canonical": an_can or "(vuoto)",
                     "Esempi CSV stessa data (canonical)": cand_str,
                     "Risultato": f"{gh}-{ga}",
                 })
-    rate = 100*matched/total if total else 0
-    return {"total_model": total, "matched": matched, "match_rate_pct": round(rate, 1), "unmatched_examples": unmatched}
+    # nomi CSV mai visti nel modello (per alias mancanti)
+    unmatched_csv = sorted(list(csv_names_all - model_names_all))[:20]
+    rate = 100 * matched / total_hist if total_hist else 0
+    return {
+        "total_storiche": total_hist,
+        "matched": matched,
+        "match_rate_pct": round(rate, 1),
+        "id_resolved": id_resolved,
+        "id_unresolved": id_unresolved,
+        "n_fixtures_future_escluse": len(fixtures) if fixtures else 0,
+        "matched_examples": matched_examples,
+        "unmatched_examples": unmatched_rows,
+        "unmatched_model_names": sorted(list(unmatched_names_model)),
+        "unmatched_csv_names": unmatched_csv,
+        "fuzzy_count": fuzzy_count,
+        "home_only_count": home_only_count,
+    }
+
+
+def diagnose_odds_join(results, odds_map, fixtures=None):
+    # wrapper compatibilità: usa v73
+    return diagnose_odds_join_v73(results, odds_map, fixtures=fixtures)
 
 def choose_pick_quoted_only(m, base, precise=False, min_kl_override=None, min_edge_override=None):
     # Limita a mercati con quota reale: 1, X, 2, O25, U25
@@ -399,7 +557,7 @@ def choose_pick_quoted_only(m, base, precise=False, min_kl_override=None, min_ed
         if edge < max(min_edge, _min_edge):
             continue
         score = _kl(p, b) + bonus
-        # v7.2: penalità per mercati estremi mal calibrati (O45, U15) in Precisa: servono più evidenza
+        # v7.3: penalità per mercati estremi mal calibrati (O45, U15) in Precisa: servono più evidenza
         if precise and key in ("O45", "U15"):
             score -= 0.015
         if score < _min_kl:
@@ -426,10 +584,14 @@ def choose_pick(m, base, precise=False, min_kl_override=None, min_edge_override=
     best = None
     ranked = []
     for key, (label, min_p, min_edge, bonus) in MARKETS.items():
+        # v7.3: Under 1.5 escluso da Modalità Precisa — sovrastimato in Tutto v7.2 (34.6% vs 49.8%, scarto -15pt).
+        # In modalità Normale resta disponibile. Vedi avviso in app.
+        if precise and key == "U15":
+            continue
         p = m[key]
         b = base.get(key, 0.5)
         edge = p - b
-        # v7.2 FIX: in Precisa niente pick sotto 35% — un Over 4.5 al 27% non deve battere un 1 al 58% solo per KL
+        # v7.3 FIX: in Precisa niente pick sotto 35% — un Over 4.5 al 27% non deve battere un 1 al 58% solo per KL
         if precise and p < 0.35:
             continue
         if p < min_p:
@@ -546,6 +708,12 @@ _TEAM_ALIASES = {
 _STOP_TOKENS = {"fc","ac","as","ssc","bc","calcio","cfc","cf","us","ss","1907","1909","1908","1910","1898","1899","1900"}
 
 def _canonical_team(s):
+    # v7.3: mai far arrivare 'id:NNN' al join — ritorna vuoto, conteggiato come non risolto
+    if s is None:
+        return ""
+    _ss = str(s).strip().lower()
+    if _ss.startswith("id:") or _ss.startswith("id "):
+        return ""
     n = _normalize_name(s)
     if not n:
         return ""
@@ -631,8 +799,8 @@ ODDS_AVAILABLE_MARKETS = {"1","X","2","O25","U25"}
 def find_odds_for_match(odds_map, dt, hid, aid):
     if not odds_map:
         return None
-    hn = _canonical_team(TEAM_NAMES.get(hid, ""))
-    an = _canonical_team(TEAM_NAMES.get(aid, ""))
+    hn = _canonical_team(_resolve_team_name(hid))
+    an = _canonical_team(_resolve_team_name(aid))
     if not hn or not an:
         return None
     d = dt.date() if hasattr(dt, "date") else dt
@@ -702,7 +870,7 @@ def run_backtest(results, n_test=60, stake=10.0, odds_map=None, temps=None, min_
                     continue
                 for _h,_a,_gh,_ga,_dt in _day:
                     _pr = predict(_m, _h, _a)
-                    _samples.append((_pr["m"], _gh, _ga))
+                    _samples.append((_pr["m"], _gh, _ga, _m["base"]))
             if len(_samples) >= 30:
                 temps = fit_temperatures(_samples)
         except Exception:
@@ -717,6 +885,8 @@ def run_backtest(results, n_test=60, stake=10.0, odds_map=None, temps=None, min_
     cum_profit = 0.0
     peak = 0.0
     max_dd = 0.0
+    _quoted_total = 0
+    _quoted_with_odds = 0
     n_with_odds = 0
     profit_with_odds = 0.0
     for pr in preds:
@@ -731,6 +901,8 @@ def run_backtest(results, n_test=60, stake=10.0, odds_map=None, temps=None, min_
         hit_top += (top == real)
         pk = pr["pick"]
         if pk:
+            if pk["key"] in ("1","X","2","O25","U25"):
+                _quoted_total += 1
             row = picks_by_market.setdefault(pk["label"], {"n":0,"w":0,"prob_sum":0.0,"profit":0.0,"n_odds":0,"stake_odds":0.0})
             row["n"] += 1
             won = outcome(pk["key"], gh, ga)
@@ -751,15 +923,18 @@ def run_backtest(results, n_test=60, stake=10.0, odds_map=None, temps=None, min_
                 cum_profit += profit
                 n_with_odds += 1
                 profit_with_odds += profit
+                if pk["key"] in ("1","X","2","O25","U25"):
+                    _quoted_with_odds += 1
+                # v7.3: curva cronologica solo sui pick con quota (niente punti piatti)
+                equity.append({"date": pr["date"], "cum_profit": cum_profit, "pick": pk["label"], "won": won})
+                if cum_profit > peak:
+                    peak = cum_profit
+                dd = peak - cum_profit
+                if dd > max_dd:
+                    max_dd = dd
             else:
-                # Senza quota reale: non contare in ROI
+                # Senza quota reale: non contare in ROI, né in curva, né in streak
                 pass
-            equity.append({"date": pr["date"], "cum_profit": cum_profit, "pick": pk["label"], "won": won})
-            if cum_profit > peak:
-                peak = cum_profit
-            dd = peak - cum_profit
-            if dd > max_dd:
-                max_dd = dd
     # Drawdown % su capitale simulato 1000 + streak sconfitte
     _cap0 = 1000.0
     _peak_cap = _cap0
@@ -835,6 +1010,8 @@ def run_backtest(results, n_test=60, stake=10.0, odds_map=None, temps=None, min_
         "equity": equity,
         "n_with_odds": n_with_odds,
         "odds_coverage": round(100*n_with_odds/tot_n,1) if tot_n else 0,
+        "coverage_quoted_markets": round(100*_quoted_with_odds/_quoted_total,1) if _quoted_total else 0,
+        "quoted_total_picks": _quoted_total, "quoted_with_odds": _quoted_with_odds,
         "tot_stake_odds": tot_stake_odds,
         "quoted_n": _q_n, "quoted_w": _q_w, "quoted_profit": round(_q_profit,2), "quoted_roi": _q_roi, "quoted_equity": _q_equity, "quoted_hit_rate": (_q_w/_q_n) if _q_n else None,
     }
@@ -894,7 +1071,7 @@ try:
 except Exception:
     pass
 
-st.set_page_config(page_title="Donny v7.2", page_icon="⚽", layout="wide", initial_sidebar_state="expanded")
+st.set_page_config(page_title="Donny v7.3", page_icon="⚽", layout="wide", initial_sidebar_state="expanded")
 
 API = "https://api.football-data.org/v4"
 TZ = ZoneInfo("Europe/Rome")
@@ -1012,24 +1189,40 @@ def parse_results(matches):
 
 @st.cache_data(ttl=6 * 3600, show_spinner=False)
 def load_league(code, key):
+    # v7.3 FIX: TEAM_NAMES non più via side-effect in funzione cached (su cache hit restava vuoto -> id:NNN).
+    # Ora ritorna team_map e il chiamante fa TEAM_NAMES.update(team_map) a ogni run.
     now = datetime.now(timezone.utc)
     season = now.year if now.month >= 7 else now.year - 1
     cur = api_get(f"/competitions/{code}/matches", (("status", "FINISHED"), ("season", season)), key)
-    # Popola TEAM_NAMES per matching quote CSV (id -> nome)
-    for _m in cur.get("matches", []):
-        try:
-            TEAM_NAMES[_m["homeTeam"]["id"]] = _m["homeTeam"].get("name","")
-            TEAM_NAMES[_m["awayTeam"]["id"]] = _m["awayTeam"].get("name","")
-        except Exception:
-            pass
+    team_map = {}
+    team_map.update(_extract_team_names(cur.get("matches", [])))
     results = parse_results(cur.get("matches", []))
     prev_ok = True
     try:
         prev = api_get(f"/competitions/{code}/matches", (("status", "FINISHED"), ("season", season - 1)), key)
+        team_map.update(_extract_team_names(prev.get("matches", [])))
         results += parse_results(prev.get("matches", []))
     except ApiError:
         prev_ok = False
+    # Endpoint squadre competizione: mappa ID->nome completa, anche per retrocesse/promosse
+    try:
+        _teams_payload = api_get(f"/competitions/{code}/teams", (), key)
+        for _tm in _teams_payload.get("teams", []):
+            try:
+                _tid = _tm.get("id")
+                _nm = (_tm.get("name") or "").strip() or (_tm.get("shortName") or "").strip()
+                if _tid is not None and _nm:
+                    team_map[_tid] = _nm
+            except Exception:
+                continue
+    except Exception:
+        pass
+    # Fallback statico solo per ID ancora mancanti
+    for _tid, _nm in STATIC_TEAM_NAMES_BY_ID.items():
+        if _tid not in team_map:
+            team_map[_tid] = _nm
     fx = api_get(f"/competitions/{code}/matches", (("status", "SCHEDULED,TIMED"),), key).get("matches", [])
+    team_map.update(_extract_team_names(fx))
     fixtures = sorted(
         [{"id": m["id"], "dt": parse_dt(m["utcDate"]),
           "hid": m["homeTeam"]["id"], "aid": m["awayTeam"]["id"],
@@ -1037,7 +1230,7 @@ def load_league(code, key):
           "away": m["awayTeam"].get("shortName") or m["awayTeam"]["name"]}
          for m in fx if m["homeTeam"].get("id") and m["awayTeam"].get("id")],
         key=lambda x: x["dt"])
-    return results, fixtures, prev_ok
+    return results, fixtures, prev_ok, team_map
 
 # ── SIDEBAR ──
 # Session state per calibrazione / registro / quote
@@ -1058,12 +1251,13 @@ if "bt_last" not in st.session_state:
 
 with st.sidebar:
     st.markdown("### ⚽ Donny")
-    st.caption("v7.2 · Dixon-Coles · KL pick · Calibrazione per mercato")
+    st.caption("v7.3 · Dixon-Coles · KL pick · Calibrazione per mercato")
     league_name = st.selectbox("Campionato", list(LEAGUES))
     code = LEAGUES[league_name]
     only_picks = st.toggle("Mostra solo partite con pick", value=False)
     precise = st.toggle("🎯 Modalità Precisa", value=True, help="Meno pick ma con soglie più alte. Disattivala per vedere più pick.")
     st.caption("Precisa ON = consigliata.")
+    st.warning("⚠️ Under 1.5 escluso da Modalità Precisa (sovrastimato in Tutto v7.2: 34.6% vs 49.8%). In Normale resta disponibile.")
     st.divider()
     st.markdown("### 🎚️ Soglie pick")
     st.caption("Default v6.2: MIN_KL 0.028, MIN_EDGE 0.06. In Precisa: 0.045 / 0.09.")
@@ -1117,7 +1311,12 @@ if not AF_KEY:
 
 try:
     with st.spinner("Carico i dati del campionato..."):
-        results, fixtures, prev_ok = load_league(code, AF_KEY)
+        results, fixtures, prev_ok, _team_map = load_league(code, AF_KEY)
+        # v7.3: aggiorna mappa a ogni run anche su cache hit
+        try:
+            TEAM_NAMES.update(_team_map or {})
+        except Exception:
+            pass
 except ApiError as e:
     msg = {429: "Limite di richieste raggiunto, riprova tra un minuto.",
            403: "La tua chiave non ha accesso a questo campionato.",
@@ -1177,7 +1376,7 @@ if run_bt:
 elif st.session_state.bt_last is not None:
     bt = st.session_state.bt_last
 
-# v7.2: metriche ROI solo in Backtest dettagliato, non duplicate in sidebar. In sidebar solo un rimando.
+# v7.3: metriche ROI solo in Backtest dettagliato, non duplicate in sidebar. In sidebar solo un rimando.
 if bt is not None:
     with st.sidebar:
         st.caption(f"Backtest pronto: {bt['n_picks']} pick. Vedi Backtest dettagliato qui sotto per log-loss, ROI, copertura e drawdown.")
@@ -1186,7 +1385,7 @@ if bt is not None:
 if run_diag:
     with st.spinner("Diagnostica join quote..."):
         try:
-            _diag = diagnose_odds_join(results, st.session_state.odds_map)
+            _diag = diagnose_odds_join(results, st.session_state.odds_map, fixtures=fixtures)
             st.session_state["diag_last"] = _diag
             # Anche copertura pick per mercati con quota, dal backtest se disponibile
             if bt is not None:
@@ -1213,7 +1412,7 @@ if run_calib:
                 if _m is None: continue
                 for _h,_a,_gh,_ga,_dt in _day:
                     _pr = predict(_m, _h, _a)
-                    _samples.append((_pr["m"], _gh, _ga))
+                    _samples.append((_pr["m"], _gh, _ga, _m["base"]))
             _temps = fit_temperatures(_samples)
             st.session_state.calib_temps = _temps
             # Mostra le più estreme
@@ -1271,7 +1470,7 @@ avg_xg = (sum(r["lh"] + r["la"] for _, r in analyzed) / max(len(analyzed), 1)) i
 st.html(f"""
 <div class="hero">
   <div>
-    <h1>⚽ Donny <span style="color:#00e676">v7.2</span></h1>
+    <h1>⚽ Donny <span style="color:#00e676">v7.3</span></h1>
     <p>{meta['flag']} {html.escape(league_name)} · Rating casa/trasferta separati · Pick con divergenza KL · Probabilità calibrate · Boost 1 + Over 1.5</p>
   </div>
   <div class="hero-badge">✦ {n_picks} PICK · {n_strong} FORTI</div>
@@ -1384,7 +1583,8 @@ if bt is not None:
     st.caption(f"Puntata fissa {stake:.0f} € a pick. ROI calcolato solo su {bt['n_with_odds']} pick con quota reale in CSV ({bt['odds_coverage']:.0f}% copertura). Altri mercati: profitto non inventato, mostrato come n/d. CLV: non disponibile con football-data.co.uk (serve quota apertura + chiusura Pinnacle).")
     st.dataframe(bt["by_market"], hide_index=True, use_container_width=True)
     # ROI parallelo sui mercati con quota (sempre mostrato, anche se il pick è combo/O45)
-    st.markdown("#### 💶 ROI parallelo — mercati con quota reale (1X2 + O/U 2.5)")
+    st.markdown("#### 💶 ROI parallelo — simulazione separata sui mercati con quota (1X2 + O/U 2.5)")
+    st.caption("Attenzione: questo è una SIMULAZIONE SEPARATA, non il sottoinsieme dei pick reali. Per ogni partita, se Donny segnala 1X2 / O-U 2.5 come alternativa forte con soglie Precisa, simula una puntata lì. Il ROI principale qui sopra è invece il SOTTOINSIEME dei pick reali con quota (solo pick con quota).")
     if bt.get("quoted_n", 0):
         _q_hit = 100*bt["quoted_hit_rate"] if bt.get("quoted_hit_rate") is not None else 0
         st.caption(f"Se invece di puntare sul pick scelto (combo/O45/...) avessi puntato sui mercati con quota quando Donny li segnalava come pick/alternativa forte: {bt['quoted_n']} pick paralleli, vinti {bt['quoted_w']} ({_q_hit:.1f}%), profitto {bt['quoted_profit']:.2f} €, ROI {bt['quoted_roi']:.1f}%." if bt.get("quoted_roi") is not None else f"Pick paralleli con quota: {bt['quoted_n']}, profitto {bt['quoted_profit']:.2f} €.")
@@ -1395,7 +1595,7 @@ if bt is not None:
             st.line_chart(_eqq.set_index("date")["cum_profit"], height=140)
     else:
         st.caption("Nessun pick parallelo sui mercati con quota in questo periodo: Donny non ha segnalato 1X2 / O-U 2.5 come pick o alternativa forte con soglie Precisa.")
-    st.caption(f"Copertura quote (pick principale): ROI calcolato su {bt['n_with_odds']} pick su {bt['n_picks']} totali ({bt['odds_coverage']:.0f}% copertura). Se la copertura è 0 ma i pick sono tutti combo/O45/U15, è atteso: quei mercati non hanno quota CSV. Usa 'Solo mercati con quota reale' o guarda il ROI parallelo qui sopra.")
+    st.caption(f"Copertura quote — su tutti i pick: ROI calcolato su {bt['n_with_odds']} pick su {bt['n_picks']} totali ({bt['odds_coverage']:.0f}% copertura). Copertura sui soli pick in mercati con quota disponibile (1/X/2, O/U 2.5): {bt.get('quoted_with_odds',0)} su {bt.get('quoted_total_picks',0)} ({bt.get('coverage_quoted_markets',0):.0f}%). ROI = profitto / (n pick con quota x puntata). Profitto, capitale finale, drawdown e streak sono calcolati sulla curva cronologica dei soli pick con quota.")
     if bt.get("equity"):
         import pandas as _pd
         _eq = _pd.DataFrame(bt["equity"])
@@ -1407,24 +1607,37 @@ if bt is not None:
 # Diagnostica quote — mostra solo se richiesta
 if st.session_state.get("diag_last"):
     st.divider()
-    st.markdown("### 🔍 Diagnostica quote — join modello ↔ CSV")
+    st.markdown("### 🔍 Diagnostica quote — join modello ↔ CSV (v7.3)")
     _d = st.session_state["diag_last"]
-    c1, c2, c3 = st.columns(3)
-    with c1: st.metric("Partite modello", _d["total_model"])
-    with c2: st.metric("Abbinate nel CSV", _d["matched"])
-    with c3: st.metric("Tasso abbinamento", f"{_d['match_rate_pct']}%")
-    if _d["match_rate_pct"] >= 95:
-        st.success("Join OK: oltre il 95% delle partite del modello trova corrispondenza nel CSV. Se la copertura ROI è ancora 0, il problema non è il join ma che i pick sono su mercati senza quota: usa 'Solo mercati con quota' o guarda il ROI parallelo.")
-    elif _d["match_rate_pct"] >= 70:
-        st.warning("Join parziale: controlla gli esempi non abbinati qui sotto (nomi/date). Potrebbero essere squadre retrocesse/promossa o date sfasate.")
+    # Compatibilità: v7.2 usava total_model, v7.3 usa total_storiche
+    _tot = _d.get("total_storiche", _d.get("total_model", 0))
+    _match = _d.get("matched", 0)
+    _rate = _d.get("match_rate_pct", 0)
+    c1, c2, c3, c4 = st.columns(4)
+    with c1: st.metric("Storiche totali", _tot)
+    with c2: st.metric("Abbinate nel CSV", _match)
+    with c3: st.metric("Tasso sulle storiche", f"{_rate}%")
+    with c4: st.metric("ID risolti / non risolti", f"{_d.get('id_resolved','?')} / {_d.get('id_unresolved','?')}")
+    st.caption(f"Future escluse dal tasso: {_d.get('n_fixtures_future_escluse',0)} (le future non hanno quote nel CSV e non devono abbassare il tasso). Fallback solo-casa univoco: {_d.get('home_only_count',0)}, fuzzy ≥0.90 univoco: {_d.get('fuzzy_count',0)}.")
+    if _rate >= 90:
+        st.success("Join OK: ≥90% sulle storiche. Nessun 'id:NNN' tra i nomi.")
+    elif _rate >= 70:
+        st.warning("Join parziale (70-90%): controlla gli esempi non abbinati qui sotto.")
     else:
-        st.error("Join rotto: meno del 70% abbinato. Controlla normalizzazione nomi e formato date negli esempi qui sotto.")
+        st.error("Join rotto: <70% abbinato. Controlla normalizzazione nomi e formato date negli esempi qui sotto.")
+    if _d.get("matched_examples"):
+        st.caption("5 esempi di join riusciti — nomi e quote reali:")
+        st.dataframe(_d["matched_examples"], hide_index=True, use_container_width=True)
     if _d.get("unmatched_examples"):
-        st.caption("10 partite NON abbinate — nomi esatti da entrambe le fonti:")
+        st.caption("10 partite NON abbinate — nomi esatti da entrambe le fonti (mai 'id:NNN'):")
         st.dataframe(_d["unmatched_examples"], hide_index=True, use_container_width=True)
     else:
-        st.caption("Nessun esempio non abbinato nei primi 10: tutte le partite campionate sono abbinate.")
-    st.caption("Come leggere: 'Casa API (esatto)' è il nome da football-data.org, 'Casa canonical' è dopo normalizzazione, 'Esempi CSV stessa data' sono i nomi canonical nel CSV. Se canonical API ≠ canonical CSV, la tabella alias va corretta.")
+        st.caption("Nessun esempio non abbinato nei primi 10.")
+    if _d.get("unmatched_model_names"):
+        st.caption(f"Nomi modello non abbinati (canonical): {', '.join(_d['unmatched_model_names'][:20])}")
+    if _d.get("unmatched_csv_names"):
+        st.caption(f"Nomi CSV non visti nel modello (canonical, per alias mancanti): {', '.join(_d['unmatched_csv_names'][:20])}")
+    st.caption("Come leggere: 'Casa API (esatto)' è il nome da football-data.org (ID→nome via /teams + payload partite + fallback). 'Casa canonical' è dopo normalizzazione. Se canonical API ≠ canonical CSV, la tabella alias va corretta.")
 
 # Confronto calibrazione ON vs OFF
 if st.session_state.get("calib_compare"):
@@ -1443,7 +1656,7 @@ if st.session_state.get("compare_rows"):
     st.divider()
     st.markdown("### 🧬 Confronto esperimenti (stesso periodo, 120 partite)")
     st.dataframe(st.session_state["compare_rows"], hide_index=True, use_container_width=True)
-    st.caption("Se +Riposo o +Forma peggiorano log-loss o allontanano Hit% da Prob%, lasciali OFF. In v7.2 sono OFF di default proprio per questo: li attivi solo se il tuo confronto li promuove.")
+    st.caption("Se +Riposo o +Forma peggiorano log-loss o allontanano Hit% da Prob%, lasciali OFF. In v7.3 sono OFF di default proprio per questo: li attivi solo se il tuo confronto li promuove.")
 
 if st.session_state.tune_rows:
     st.divider()
@@ -1535,9 +1748,9 @@ if st.session_state.picks_log:
 else:
     st.info("Ancora nessun pick registrato in questa sessione. I pick mostrati sopra verranno aggiunti automaticamente.")
 
-with st.expander("📖 GUIDA v7.2 — cosa è cambiato, come leggere i nuovi numeri"):
+with st.expander("📖 GUIDA v7.3 — cosa è cambiato, come leggere i nuovi numeri"):
     st.markdown(
-        "**Cosa è cambiato (v6.2 → v7.2)**\n"
+        "**Cosa è cambiato (v6.2 → v7.3)**\n"
         "- **Backtest con soldi**: se carichi quote reali da football-data.co.uk (CSV gratuiti, senza chiave), il backtest calcola profitto, ROI%, drawdown massimo e curva del capitale a puntata fissa (default 10 €, modificabile). ROI solo dove la quota esiste (1X2 e Over/Under 2.5). Altri mercati: n/d, non inventato.\n"
         "- **Backtest lungo**: scegli 60 / 120 / 240 / 380 / Tutto. Sempre walk-forward: per ogni partita solo dati precedenti.\n"
         "- **Calibrazione per mercato**: Platt a 1 parametro (temperatura T) per mercato. T>1 appiattisce (corregge sovrastima, es. Over 3.5 stimato 50.7% uscito 33.3%), T<1 rende più netta (corregge sottostima, es. 1+Over 1.5 stimato 54.3% uscito 75%). Stimata su 120 partite, applicata alle successive. Nelle card vedi Prob grezza e Prob calibrata.\n"
@@ -1552,12 +1765,12 @@ with st.expander("📖 GUIDA v7.2 — cosa è cambiato, come leggere i nuovi num
         "- **CLV**: non disponibile con football-data.co.uk (serve quota apertura + chiusura Pinnacle). Non mostriamo un CLV finto.\n"
         "\n**Passi per caricare e verificare**\n"
         "1. Scarica lo zip, sostituisci SOLO app.py (e GUIDA se presente) su GitHub in albertodeploy32/donny. Non caricare picks_log.csv: non è nello zip apposta.\n"
-        "2. Su Streamlit Cloud: Manage app → Reboot. Verifica in alto: deve dire v7.2.\n"
+        "2. Su Streamlit Cloud: Manage app → Reboot. Verifica in alto: deve dire v7.3.\n"
         "3. In sidebar: Carica quote reali → Esegui backtest 120 → Calibra per mercato → guarda Hit% vs Prob% e ROI.\n"
         "4. Prova Taratura soglie e Confronto esperimenti, ma non applicare nulla senza guardare il test out-of-sample.\n"
         "5. Controlla Storico pick: i pick di oggi devono esserci una sola volta anche se ricarichi.\n"
         "\n**Verifica onesta — numeri prima/dopo**\n"
-        "In questa chat non ho connessione a football-data.org né a football-data.co.uk, quindi NON ho potuto eseguire il backtest lungo con dati reali qui. Non ho inventato numeri. I numeri prima/dopo veri li vedi tu nell'app dopo aver caricato la v7.2, sullo stesso periodo: confronta Log-loss, 1X2%, Pick, Hit% vs Prob% e ROI tra v6.2 (senza calibrazione, senza quote) e v7.2 (con calibrazione + quote). Se la calibrazione non migliora Hit% vs Prob% sul test separato, disattivala (basta non premere Calibra). Se Riposo/Forma peggiorano, lasciali OFF."
+        "In questa chat non ho connessione a football-data.org né a football-data.co.uk, quindi NON ho potuto eseguire il backtest lungo con dati reali qui. Non ho inventato numeri. I numeri prima/dopo veri li vedi tu nell'app dopo aver caricato la v7.3, sullo stesso periodo: confronta Log-loss, 1X2%, Pick, Hit% vs Prob% e ROI tra v6.2 (senza calibrazione, senza quote) e v7.3 (con calibrazione + quote). Se la calibrazione non migliora Hit% vs Prob% sul test separato, disattivala (basta non premere Calibra). Se Riposo/Forma peggiorano, lasciali OFF."
     )
 
-st.html('<div class="disclaimer">MODELLO STATISTICO. NESSUNA GARANZIA DI VINCITA. Donny è uno strumento di analisi, non un consiglio di gioco.<br>V7.2 · Dixon-Coles · Rating casa/trasferta separati · KL pick</div>')
+st.html('<div class="disclaimer">MODELLO STATISTICO. NESSUNA GARANZIA DI VINCITA. Donny è uno strumento di analisi, non un consiglio di gioco.<br>V7.3 · Dixon-Coles · Rating casa/trasferta separati · KL pick</div>')
