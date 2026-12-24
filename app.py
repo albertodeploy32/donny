@@ -1241,7 +1241,7 @@ try:
 except Exception:
     pass
 
-st.set_page_config(page_title="Donny v7.6", page_icon="⚽", layout="wide", initial_sidebar_state="expanded")
+st.set_page_config(page_title="Donny v7.7", page_icon="⚽", layout="wide", initial_sidebar_state="expanded")
 
 API = "https://api.football-data.org/v4"
 TZ = ZoneInfo("Europe/Rome")
@@ -1407,9 +1407,9 @@ def load_league(code, key):
 
 
 # ── v7.5 TEST DAL VIVO (forward test) — MODELLO CONGELATO, solo registrazione ──
-LIVE_TEST_VERSION = "v7.6"
+LIVE_TEST_VERSION = "v7.7"
 LIVE_STAKE = 10.0
-LIVE_FIELDS = ["key","match_id","match_datetime","league","home","away","market_key","market_label","market_group","prob_raw","prob_cal","edge_kl","fair_odds","fair_odds_margin","generated_at","app_version","settings","played","played_reason","bookmaker","odds_real","odds_inserted_at","odds_late","odds_history","closing_odds","closing_inserted_at","closing_late","full_odds_1","full_odds_X","full_odds_2","full_odds_O25","full_odds_U25","implied_prob","implied_devig","edge_market","ev","beats_margin","result","score","resolved_at","manual_correction","manual_note"]
+LIVE_FIELDS = ["key","match_id","match_datetime","league","home","away","market_key","market_label","market_group","prob_raw","prob_cal","edge_kl","fair_odds","fair_odds_margin","generated_at","app_version","settings","played","played_reason","bookmaker","odds_real","odds_inserted_at","odds_late","odds_history","closing_odds","closing_inserted_at","closing_late","full_odds_1","full_odds_X","full_odds_2","full_odds_O25","full_odds_U25","implied_prob","implied_devig","edge_market","ev","beats_margin","result","score","resolved_at","manual_correction","manual_note","odds_source","odds_bookmaker","odds_fetched_at","closing_source","closing_bookmaker","closing_fetched_at"]
 
 def market_group_for_key(k):
     if k in ("1","X","2"):
@@ -1550,7 +1550,7 @@ def supabase_load():
         import requests as _rq
         _h = _supabase_headers(key)
         if _h is None:
-            return ([], "chiave secret/service_role non ammessa: usa anon legacy o sb_publishable_")
+            return ([], "chiave secret/service_role non ammessa: usa anon public legacy (eyJ...), mai service_role/secret")
         r = _rq.get(f"{url}/rest/v1/live_picks?select=*&order=generated_at.asc", headers=_h, timeout=15)
         if r.status_code == 200:
             rows = r.json()
@@ -1574,10 +1574,41 @@ def supabase_load():
     except Exception as e:
         return ([], str(e))
 
-def supabase_upsert(rec):
+AUTO_ODDS_COLUMNS = ["odds_source","odds_bookmaker","odds_fetched_at","closing_source","closing_bookmaker","closing_fetched_at"]
+AUTO_ODDS_SQL = """alter table public.live_picks add column if not exists odds_source text;
+alter table public.live_picks add column if not exists odds_bookmaker text;
+alter table public.live_picks add column if not exists odds_fetched_at text;
+alter table public.live_picks add column if not exists closing_source text;
+alter table public.live_picks add column if not exists closing_bookmaker text;
+alter table public.live_picks add column if not exists closing_fetched_at text;"""
+
+def supabase_auto_columns_ready():
+    """v7.7: True/False se le colonne provenienza esistono, None se non verificabile/non configurato.
+    Solo lettura leggera, nessuna scrittura."""
     url, key = _supabase_cfg()
     if not url:
-        return False
+        return None
+    try:
+        import requests as _rq
+        _h = _supabase_headers(key)
+        if _h is None:
+            return None
+        r = _rq.get(f"{url}/rest/v1/live_picks", headers=_h,
+                    params={"select": ",".join(AUTO_ODDS_COLUMNS), "limit": "1"}, timeout=15)
+        if r.status_code == 200:
+            return True
+        if r.status_code in (400, 404):
+            return False
+        return None
+    except Exception:
+        return None
+
+def supabase_upsert_detailed(rec):
+    """Ritorna (ok, errore_oppure_None). Se mancano le colonne v7.7, riprova senza
+    (il salvataggio manuale continua a funzionare) e segnala l'errore colonne."""
+    url, key = _supabase_cfg()
+    if not url:
+        return (False, "non configurato")
     try:
         import requests as _rq, json as _js, copy as _cp
         payload = _cp.deepcopy(rec)
@@ -1586,11 +1617,23 @@ def supabase_upsert(rec):
                 payload[jf] = _js.dumps(payload.get(jf) or {})
         _h = _supabase_headers(key, {"Content-Type": "application/json", "Prefer": "resolution=merge-duplicates"})
         if _h is None:
-            return False
+            return (False, "chiave secret/service_role non ammessa: usa anon public legacy (eyJ...)")
         r = _rq.post(f"{url}/rest/v1/live_picks", headers=_h, params={"on_conflict": "key"}, json=payload, timeout=15)
-        return r.status_code in (200, 201, 204)
-    except Exception:
-        return False
+        if r.status_code in (200, 201, 204):
+            return (True, None)
+        _err = f"Supabase {r.status_code}: {r.text[:300]}"
+        if any(c in _err for c in AUTO_ODDS_COLUMNS) or "PGRST204" in _err:
+            payload2 = {k: v for k, v in payload.items() if k not in AUTO_ODDS_COLUMNS}
+            r2 = _rq.post(f"{url}/rest/v1/live_picks", headers=_h, params={"on_conflict": "key"}, json=payload2, timeout=15)
+            if r2.status_code in (200, 201, 204):
+                return (True, "colonne v7.7 mancanti: salvato senza provenienza, esegui lo SQL nella GUIDA")
+        return (False, _err)
+    except Exception as e:
+        return (False, str(e))
+
+def supabase_upsert(rec):
+    ok, _err = supabase_upsert_detailed(rec)
+    return ok
 
 def supabase_upsert_many(recs):
     ok = True
@@ -1613,13 +1656,13 @@ def live_record_from_pick(f, pk, league_name, precise, min_kl, min_edge):
         "odds_history": [], "closing_odds": None, "closing_inserted_at": None, "closing_late": False,
         "full_odds_1": None, "full_odds_X": None, "full_odds_2": None, "full_odds_O25": None, "full_odds_U25": None,
         "implied_prob": None, "implied_devig": None, "edge_market": None, "ev": None, "beats_margin": None,
-        "result": "In attesa", "score": "", "resolved_at": None, "manual_correction": False, "manual_note": ""}
+        "result": "In attesa", "score": "", "resolved_at": None, "manual_correction": False, "manual_note": "", "odds_source": None, "odds_bookmaker": None, "odds_fetched_at": None, "closing_source": None, "closing_bookmaker": None, "closing_fetched_at": None}
 
 def live_upsert_record(recs, new_rec):
     """Dedup per chiave: stessa chiave = stesso record, aggiornato. Preserva quote, giocato, risultato, storia quote."""
     for i, old in enumerate(recs):
         if old.get("key") == new_rec.get("key"):
-            preserved = {k: old.get(k) for k in ("app_version","settings","played","played_reason","bookmaker","odds_real","odds_inserted_at","odds_late","odds_history","closing_odds","closing_inserted_at","closing_late","full_odds_1","full_odds_X","full_odds_2","full_odds_O25","full_odds_U25","implied_prob","implied_devig","edge_market","ev","beats_margin","result","score","resolved_at","manual_correction","manual_note")}
+            preserved = {k: old.get(k) for k in ("app_version","settings","played","played_reason","bookmaker","odds_real","odds_inserted_at","odds_late","odds_history","closing_odds","closing_inserted_at","closing_late","full_odds_1","full_odds_X","full_odds_2","full_odds_O25","full_odds_U25","implied_prob","implied_devig","edge_market","ev","beats_margin","result","score","resolved_at","manual_correction","manual_note","odds_source","odds_bookmaker","odds_fetched_at","closing_source","closing_bookmaker","closing_fetched_at")}
             # Se il risultato era già risolto, non sovrascrivere; se era In attesa, aggiorna i campi modello ma tieni le quote
             merged = dict(new_rec)
             merged.update(preserved)
@@ -1678,6 +1721,375 @@ def live_compute_odds_fields(rec, bookmaker, odds_real, closing_odds, full, now_
         rec["ev"] = round(float(p * q - 1.0), 4)
         rec["beats_margin"] = bool(q >= (1.05 / p)) if p > 0 else None
     return rec
+
+
+# ── v7.7 QUOTE AUTOMATICHE THE ODDS API (solo lettura quote, modello congelato) ──
+ODDS_API_BASE = "https://api.the-odds-api.com/v4"
+ODDS_SPORT_KEY = "soccer_italy_serie_a"
+ODDS_REGIONS = "eu"
+ODDS_BOOKMAKER_PRIORITY = ["pinnacle", "bet365", "betfair_ex_eu"]
+ODDS_MAX_EVENT_CALLS_PER_CLICK = 10
+ODDS_CLOSING_WINDOW_HOURS = 6
+_ODDS_TEAM_ALIASES = {
+    "inter milan": "inter", "internazionale": "inter", "inter": "inter",
+    "ac milan": "milan", "milan": "milan",
+    "juventus": "juventus", "napoli": "napoli", "as roma": "roma", "roma": "roma",
+    "atalanta": "atalanta", "ss lazio": "lazio", "lazio": "lazio",
+    "acf fiorentina": "fiorentina", "fiorentina": "fiorentina",
+    "bologna": "bologna", "torino": "torino", "udinese": "udinese", "genoa": "genoa",
+    "lecce": "lecce", "us lecce": "lecce", "cagliari": "cagliari",
+    "sassuolo": "sassuolo", "parma": "parma", "como": "como", "como 1907": "como",
+    "hellas verona": "verona", "verona": "verona",
+    "cremonese": "cremonese", "pisa": "pisa", "empoli": "empoli",
+    "monza": "monza", "ac monza": "monza", "venezia": "venezia", "venezia fc": "venezia",
+    "frosinone": "frosinone", "salernitana": "salernitana",
+    "sampdoria": "sampdoria", "spezia": "spezia",
+}
+
+def odds_api_key():
+    """Chiave solo da st.secrets ODDS_API_KEY. Mai mostrata."""
+    try:
+        s = st.secrets
+        v = s.get("ODDS_API_KEY", "") if hasattr(s, "get") else ""
+        return str(v).strip() or None
+    except Exception:
+        return None
+
+def _odds_canonical(name):
+    n = _canonical_team(name)
+    if n in _ODDS_TEAM_ALIASES:
+        return _ODDS_TEAM_ALIASES[n]
+    raw = _normalize_name(name)
+    return _ODDS_TEAM_ALIASES.get(raw, n)
+
+def _odds_is_combo(rec):
+    k = str(rec.get("market_key") or "")
+    return rec.get("market_group") == "Combo" or "_" in k or "+" in str(rec.get("market_label") or "")
+
+def _odds_needed_api_market(market_key):
+    """Mercato API necessario per una chiave Donny, o None se combo/non supportato."""
+    if market_key in ("1", "X", "2"):
+        return "h2h"
+    if market_key in ("O25", "U25"):
+        return "totals"
+    if market_key in ("O15", "U15", "O35", "U35", "O45", "U45"):
+        return "alternate_totals"
+    if market_key in ("1X", "X2", "12"):
+        return "double_chance"
+    if market_key in ("GG", "NG"):
+        return "btts"
+    return None
+
+def odds_api_get(path, params, api_key):
+    """GET The Odds API. Ritorna (data, crediti_dict, errore). La chiave non finisce mai in errori/log."""
+    try:
+        import requests as _rq
+        q = dict(params or {})
+        q["apiKey"] = api_key
+        r = _rq.get(f"{ODDS_API_BASE}{path}", params=q, timeout=20)
+        credits = {}
+        for hname, out in (("x-requests-remaining", "remaining"), ("x-requests-used", "used"), ("x-requests-last", "last")):
+            v = r.headers.get(hname)
+            if v is not None:
+                credits[out] = v
+        if r.status_code == 200:
+            return (r.json(), credits, None)
+        if r.status_code in (401, 403):
+            return (None, credits, "The Odds API: chiave non valida o non autorizzata (controlla ODDS_API_KEY nei Secrets, senza incollarla in chat o nel codice).")
+        if r.status_code == 429:
+            return (None, credits, "The Odds API: crediti esauriti o limite raggiunto (429). Riprova il mese prossimo o usa inserimento manuale.")
+        return (None, credits, f"The Odds API: errore HTTP {r.status_code}. Nessuna quota scritta per questa chiamata.")
+    except Exception:
+        return (None, {}, "The Odds API: connessione fallita. Nessuna quota scritta, inserimento manuale disponibile.")
+
+def _odds_match_event(rec, events):
+    """Abbina per squadre normalizzate + orario inizio (entro 12h). Ritorna (evento, motivo_se_none)."""
+    hn = _odds_canonical(rec.get("home", "")); an = _odds_canonical(rec.get("away", ""))
+    kick = _parse_iso(rec.get("match_datetime"))
+    best = None; best_diff = None; teams_seen = False
+    for ev in events or []:
+        if _odds_canonical(ev.get("home_team", "")) != hn or _odds_canonical(ev.get("away_team", "")) != an:
+            continue
+        teams_seen = True
+        start = _parse_iso(ev.get("commence_time"))
+        if kick is None or start is None:
+            continue
+        diff = abs((start - kick).total_seconds())
+        if diff <= 12 * 3600 and (best_diff is None or diff < best_diff):
+            best = ev; best_diff = diff
+    if best is not None:
+        return (best, None)
+    if teams_seen:
+        return (None, "partita trovata ma data/orario diverso oltre 12 ore")
+    return (None, "partita non trovata in The Odds API")
+
+def _odds_bookmaker_market(event, api_market):
+    """Primo bookmaker della priorità fissa che offre il mercato. Mai quota migliore tra tutti."""
+    bks = {b.get("key"): b for b in (event.get("bookmakers") or [])}
+    for bk_key in ODDS_BOOKMAKER_PRIORITY:
+        bk = bks.get(bk_key)
+        if not bk:
+            continue
+        for mk in bk.get("markets") or []:
+            if mk.get("key") == api_market and mk.get("outcomes"):
+                return (bk_key, mk)
+    return (None, None)
+
+def _odds_price_for_pick(rec, event):
+    """Ritorna (quota, bookmaker, full_odds_dict, motivo_se_none)."""
+    mk_key = rec.get("market_key")
+    api_market = _odds_needed_api_market(mk_key)
+    if api_market is None:
+        return (None, None, {}, "mercato non supportato da The Odds API")
+    bk_key, market = _odds_bookmaker_market(event, api_market)
+    if market is None:
+        # Distingui mercato assente del tutto vs bookmaker priorità assenti
+        any_market = any(m.get("key") == api_market for b in (event.get("bookmakers") or []) for m in (b.get("markets") or []))
+        if any_market:
+            return (None, None, {}, f"mercato {api_market} offerto ma nessun bookmaker della priorità fissa ({', '.join(ODDS_BOOKMAKER_PRIORITY)})")
+        return (None, None, {}, f"mercato {api_market} non offerto per questa partita")
+    outcomes = market.get("outcomes") or []
+    home = event.get("home_team", ""); away = event.get("away_team", "")
+    price = None
+    if api_market == "h2h":
+        want = {"1": _odds_canonical(home), "2": _odds_canonical(away), "X": "draw"}[mk_key]
+        for o in outcomes:
+            on = _odds_canonical(o.get("name", "")) if str(o.get("name", "")).lower() != "draw" else "draw"
+            if on == want:
+                price = o.get("price"); break
+    elif api_market in ("totals", "alternate_totals"):
+        line = {"O15": 1.5, "U15": 1.5, "O25": 2.5, "U25": 2.5, "O35": 3.5, "U35": 3.5, "O45": 4.5, "U45": 4.5}[mk_key]
+        want_name = "over" if mk_key.startswith("O") else "under"
+        for o in outcomes:
+            try:
+                if str(o.get("name", "")).lower() == want_name and abs(float(o.get("point")) - line) < 0.001:
+                    price = o.get("price"); break
+            except Exception:
+                continue
+    elif api_market == "double_chance":
+        hn = _odds_canonical(home); an = _odds_canonical(away)
+        for o in outcomes:
+            raw = str(o.get("name", "")).strip()
+            low = raw.lower()
+            if raw in ("1X", "X2", "12"):
+                code = raw
+            else:
+                has_home = ("home" in low) or (hn and hn in _odds_canonical(raw)) or (home and home.lower() in low)
+                has_away = ("away" in low) or (an and an in _odds_canonical(raw)) or (away and away.lower() in low)
+                has_draw = "draw" in low
+                # Evita falso has_home quando il nome contiene solo away/draw: ricontrolla parti separate da /
+                parts = [p.strip() for p in raw.split("/")]
+                if len(parts) == 2:
+                    pc = [_odds_canonical(p) if p.lower() not in ("draw", "home", "away") else p.lower() for p in parts]
+                    has_home = ("home" in pc) or (hn in pc)
+                    has_away = ("away" in pc) or (an in pc)
+                    has_draw = "draw" in pc
+                code = "1X" if (has_home and has_draw) else ("X2" if (has_draw and has_away) else ("12" if (has_home and has_away) else None))
+            if code == mk_key:
+                price = o.get("price"); break
+    elif api_market == "btts":
+        want = "yes" if mk_key == "GG" else "no"
+        for o in outcomes:
+            if str(o.get("name", "")).lower() == want:
+                price = o.get("price"); break
+    if price is None or float(price) <= 1.00:
+        return (None, bk_key, {}, f"esito {rec.get('market_label')} non offerto da {bk_key} nel mercato {api_market}")
+    # Quote complete per de-vig dallo stesso bookmaker, solo h2h/totals 2.5
+    full = {}
+    if api_market == "h2h":
+        for o in outcomes:
+            if str(o.get("name", "")).lower() == "draw":
+                full["X"] = o.get("price")
+            elif _odds_canonical(o.get("name", "")) == _odds_canonical(home):
+                full["1"] = o.get("price")
+            elif _odds_canonical(o.get("name", "")) == _odds_canonical(away):
+                full["2"] = o.get("price")
+    elif api_market == "totals":
+        for o in outcomes:
+            try:
+                if abs(float(o.get("point")) - 2.5) < 0.001:
+                    if str(o.get("name", "")).lower() == "over":
+                        full["O25"] = o.get("price")
+                    elif str(o.get("name", "")).lower() == "under":
+                        full["U25"] = o.get("price")
+            except Exception:
+                continue
+    full = {k: float(v) for k, v in full.items() if v and float(v) > 1.00}
+    return (float(price), bk_key, full, None)
+
+def _recompute_market_fields(rec):
+    p = float(rec.get("prob_cal") or 0); q = float(rec.get("odds_real") or 0)
+    if not (p and q):
+        return rec
+    imp = None; is_devig = False; mk = rec.get("market_key")
+    if mk in ("1", "X", "2") and rec.get("full_odds_1") and rec.get("full_odds_X") and rec.get("full_odds_2"):
+        d = devig_probs([rec["full_odds_1"], rec["full_odds_X"], rec["full_odds_2"]])
+        if d:
+            imp = {"1": d[0], "X": d[1], "2": d[2]}[mk]; is_devig = True
+    elif mk in ("O25", "U25") and rec.get("full_odds_O25") and rec.get("full_odds_U25"):
+        d = devig_probs([rec["full_odds_O25"], rec["full_odds_U25"]])
+        if d:
+            imp = d[0] if mk == "O25" else d[1]; is_devig = True
+    if imp is None:
+        imp = 1.0 / q; is_devig = False
+    rec["implied_prob"] = round(float(imp), 4)
+    rec["implied_devig"] = bool(is_devig)
+    rec["edge_market"] = round(float(p - imp), 4)
+    rec["ev"] = round(float(p * q - 1.0), 4)
+    rec["beats_margin"] = bool(q >= (1.05 / p)) if p > 0 else None
+    return rec
+
+def apply_auto_odds(rec, price, bookmaker, fetched_iso, full=None):
+    """Scrive quota reale automatica SOLO se campo vuoto. Ritorna True se scritto."""
+    if rec.get("odds_real"):
+        return False
+    rec["odds_real"] = float(price)
+    rec["odds_inserted_at"] = fetched_iso
+    rec["odds_late"] = False
+    rec["odds_source"] = "the-odds-api"
+    rec["odds_bookmaker"] = bookmaker
+    rec["odds_fetched_at"] = fetched_iso
+    if not rec.get("bookmaker"):
+        rec["bookmaker"] = bookmaker
+    for k, fld in (("1", "full_odds_1"), ("X", "full_odds_X"), ("2", "full_odds_2"), ("O25", "full_odds_O25"), ("U25", "full_odds_U25")):
+        v = (full or {}).get(k)
+        if v and not rec.get(fld):
+            rec[fld] = float(v)
+    _recompute_market_fields(rec)
+    return True
+
+def apply_auto_closing(rec, price, bookmaker, fetched_iso):
+    """Scrive chiusura automatica SOLO se campo vuoto. Ritorna True se scritto."""
+    if rec.get("closing_odds"):
+        return False
+    rec["closing_odds"] = float(price)
+    rec["closing_inserted_at"] = fetched_iso
+    rec["closing_late"] = False
+    rec["closing_source"] = "the-odds-api"
+    rec["closing_bookmaker"] = bookmaker
+    rec["closing_fetched_at"] = fetched_iso
+    return True
+
+def update_auto_odds(recs, mode="real", now=None, api_key=None, fetcher=None):
+    """Aggiorna quote automatiche. mode='real' oppure 'closing' (finestra 6h prima del fischio).
+    fetcher(path, params) iniettabile per test; default odds_api_get con chiave da secrets.
+    Non sovrascrive mai campi compilati, non scrive quote reali dopo il fischio, combo escluse.
+    Ritorna report dict con filled/unmatched/combo_manual/credits/calls/errors/changed."""
+    import datetime as _dt
+    now = now or _dt.datetime.now(_dt.timezone.utc)
+    fetched_iso = now.astimezone(_dt.timezone.utc).isoformat()
+    report = {"mode": mode, "filled": [], "unmatched": [], "combo_manual": [], "skipped": [],
+              "credits": {}, "calls": 0, "errors": [], "changed": []}
+    def _label(r):
+        return f"{str(r.get('match_datetime',''))[:16]} · {r.get('home')} vs {r.get('away')} · {r.get('market_label')}"
+    candidates = []
+    for rec in recs or []:
+        if rec.get("result") != "In attesa":
+            continue
+        kick = _parse_iso(rec.get("match_datetime"))
+        if mode == "real":
+            if rec.get("odds_real"):
+                continue
+            if kick is None or kick <= now:
+                report["skipped"].append((_label(rec), "partita già iniziata: nessuna quota reale automatica dopo il calcio d'inizio"))
+                continue
+        else:
+            if rec.get("closing_odds"):
+                continue
+            if kick is None or not (now < kick <= now + _dt.timedelta(hours=ODDS_CLOSING_WINDOW_HOURS)):
+                continue
+        if "Serie A" not in str(rec.get("league") or ""):
+            report["unmatched"].append((_label(rec), "campionato non Serie A: v7.7 usa solo sport key soccer_italy_serie_a"))
+            continue
+        if _odds_is_combo(rec) or _odds_needed_api_market(rec.get("market_key")) is None:
+            report["combo_manual"].append((_label(rec), "combo: quota da inserire a mano (non stimata, non moltiplicata)"))
+            continue
+        candidates.append(rec)
+    if not candidates:
+        return report
+    if fetcher is None:
+        key = api_key or odds_api_key()
+        if not key:
+            report["errors"].append("Quote automatiche non configurate: aggiungi ODDS_API_KEY nei Secrets di Streamlit Cloud per attivarle. L'inserimento manuale resta disponibile.")
+            return report
+        def fetcher(path, params):
+            return odds_api_get(path, params, key)
+    candidates.sort(key=lambda r: str(r.get("match_datetime") or ""))
+    needed = {_odds_needed_api_market(r.get("market_key")) for r in candidates}
+    events = []
+    # Bulk solo se serve h2h/totals; altrimenti elenco eventi per gli eventId
+    if needed & {"h2h", "totals"}:
+        bulk_markets = ",".join(sorted(needed & {"h2h", "totals"}))
+        data, credits, err = fetcher(f"/sports/{ODDS_SPORT_KEY}/odds",
+            {"regions": ODDS_REGIONS, "markets": bulk_markets, "oddsFormat": "decimal", "dateFormat": "iso"})
+        report["calls"] += 1; report["credits"].update(credits or {})
+        if err:
+            report["errors"].append(err); return report
+        events = data or []
+    else:
+        data, credits, err = fetcher(f"/sports/{ODDS_SPORT_KEY}/events", {"dateFormat": "iso"})
+        report["calls"] += 1; report["credits"].update(credits or {})
+        if err:
+            report["errors"].append(err); return report
+        events = data or []
+    # Mercati aggiuntivi per-evento, solo dove servono, con limite di sicurezza
+    extra_needed = needed - {"h2h", "totals"}
+    event_by_id = {ev.get("id"): ev for ev in events if ev.get("id")}
+    if extra_needed:
+        # Quali eventi servono davvero
+        wanted = {}
+        for rec in candidates:
+            if _odds_needed_api_market(rec.get("market_key")) in extra_needed:
+                ev, _why = _odds_match_event(rec, events)
+                if ev is not None and ev.get("id"):
+                    wanted.setdefault(ev["id"], set()).add(_odds_needed_api_market(rec.get("market_key")))
+        for n_call, (event_id, mkts) in enumerate(sorted(wanted.items())):
+            if n_call >= ODDS_MAX_EVENT_CALLS_PER_CLICK:
+                break
+            data, credits, err = fetcher(f"/sports/{ODDS_SPORT_KEY}/events/{event_id}/odds",
+                {"regions": ODDS_REGIONS, "markets": ",".join(sorted(mkts)), "oddsFormat": "decimal", "dateFormat": "iso"})
+            report["calls"] += 1; report["credits"].update(credits or {})
+            if err:
+                report["errors"].append(err); continue
+            if data:
+                # Unisci bookmaker/mercati aggiuntivi nell'evento bulk
+                base = event_by_id.get(event_id)
+                if base is None:
+                    events.append(data); event_by_id[event_id] = data
+                else:
+                    by_bk = {b.get("key"): b for b in (base.get("bookmakers") or [])}
+                    for bk in data.get("bookmakers") or []:
+                        if bk.get("key") in by_bk:
+                            existing = {m.get("key") for m in (by_bk[bk["key"]].get("markets") or [])}
+                            for m in bk.get("markets") or []:
+                                if m.get("key") not in existing:
+                                    by_bk[bk["key"]].setdefault("markets", []).append(m)
+                        else:
+                            base.setdefault("bookmakers", []).append(bk); by_bk[bk.get("key")] = bk
+        if len(wanted) > ODDS_MAX_EVENT_CALLS_PER_CLICK:
+            report["errors"].append(f"Limite di sicurezza raggiunto: massimo {ODDS_MAX_EVENT_CALLS_PER_CLICK} chiamate per-evento per clic; alcuni mercati aggiuntivi non richiesti in questo clic.")
+    for rec in candidates:
+        ev, why = _odds_match_event(rec, events)
+        if ev is None:
+            report["unmatched"].append((_label(rec), why)); continue
+        price, bk_key, full, why = _odds_price_for_pick(rec, ev)
+        if price is None:
+            report["unmatched"].append((_label(rec), why)); continue
+        # Ricontrollo tempo al momento della scrittura
+        kick = _parse_iso(rec.get("match_datetime"))
+        if mode == "real":
+            if kick is None or now >= kick:
+                report["skipped"].append((_label(rec), "partita già iniziata: nessuna quota reale automatica dopo il calcio d'inizio")); continue
+            if apply_auto_odds(rec, price, bk_key, fetched_iso, full):
+                report["filled"].append((_label(rec), f"{price:.2f} @ {bk_key} (the-odds-api)"))
+                report["changed"].append(rec)
+        else:
+            if kick is None or not (now < kick <= now + _dt.timedelta(hours=ODDS_CLOSING_WINDOW_HOURS)):
+                report["skipped"].append((_label(rec), f"fuori finestra chiusura dichiarata ({ODDS_CLOSING_WINDOW_HOURS} ore prima del calcio d'inizio)")); continue
+            if apply_auto_closing(rec, price, bk_key, fetched_iso):
+                report["filled"].append((_label(rec), f"chiusura {price:.2f} @ {bk_key} (the-odds-api)"))
+                report["changed"].append(rec)
+    return report
 
 def live_resolve_from_results(recs, results):
     """Risolvi automaticamente dai risultati API. Ritorna numero risolti ora."""
@@ -1774,7 +2186,9 @@ def live_dashboard_stats(recs):
         if len(rows_m) >= 5:
             s = _stats(rows_m)
             by_market_rows.append({"Mercato": lab, "Pick risolti": s["n"], "Hit %": _fmt_pct(s["hit_pct"]), "Prob. media calibrata %": _fmt_pct(s["prob_pct"]), "Profitto €": s["profit"], "ROI %": _fmt_pct(s["roi_pct"]), "CLV medio %": _fmt_pct(s["clv_mean_pct"]), "Batte chiusura": (f"{s.get('clv_beat_n',0)}/{s['clv_n']} ({_fmt_pct(s['clv_beat_pct'])})" if s["clv_n"] else "n/d (0 con chiusura)")})
-    return {"main": _stats(resolved_in_time), "played_only": _stats(played_in_time),
+    _n_auto = len([r for r in valid if r.get("odds_real") and r.get("odds_source") == "the-odds-api"])
+    _n_manual = len([r for r in valid if r.get("odds_real") and r.get("odds_source") != "the-odds-api"])
+    return {"main": _stats(resolved_in_time), "played_only": _stats(played_in_time), "n_odds_auto": _n_auto, "n_odds_manual": _n_manual,
             "n_registered": len(valid), "n_excluded": len(excluded), "excluded": excluded,
             "n_with_odds_in_time": len(in_time), "n_resolved": len([r for r in valid if r.get("result") in ("Vinto", "Perso")]),
             "n_with_odds_total": len([r for r in valid if r.get("odds_real")]), "by_group": by_group, "by_market": by_market_rows}
@@ -1805,7 +2219,7 @@ if "bt_last" not in st.session_state:
 
 with st.sidebar:
     st.markdown("### ⚽ Donny")
-    st.caption("v7.6 · Dixon-Coles · KL pick · Calibrazione per mercato · TEST DAL VIVO")
+    st.caption("v7.7 · Dixon-Coles · KL pick · Calibrazione per mercato · TEST DAL VIVO")
     league_name = st.selectbox("Campionato", list(LEAGUES))
     code = LEAGUES[league_name]
     only_picks = st.toggle("Mostra solo partite con pick", value=False)
@@ -2027,7 +2441,7 @@ avg_xg = (sum(r["lh"] + r["la"] for _, r in analyzed) / max(len(analyzed), 1)) i
 st.html(f"""
 <div class="hero">
   <div>
-    <h1>⚽ Donny <span style="color:#00e676">v7.6</span></h1>
+    <h1>⚽ Donny <span style="color:#00e676">v7.7</span></h1>
     <p>{meta['flag']} {html.escape(league_name)} · Rating casa/trasferta separati · Pick con divergenza KL · Probabilità calibrate · Boost 1 + Over 1.5</p>
   </div>
   <div class="hero-badge">✦ {n_picks} PICK · {n_strong} FORTI</div>
@@ -2341,6 +2755,7 @@ if analyzed:
                             _hist.append({"quota_precedente": _row.get("odds_real"), "timestamp": _row.get("odds_inserted_at"), "tipo": "quota_reale"})
                         _row["odds_history"] = _hist
                         live_compute_odds_fields(_row, _row.get("bookmaker") or "", _quota_reale, None, None, _now2, _f["dt"].astimezone(_dt2.timezone.utc).isoformat())
+                        _row["odds_source"] = "manual"; _row["odds_bookmaker"] = _row.get("bookmaker") or ""; _row["odds_fetched_at"] = _now2
                         if supabase_configured():
                             supabase_upsert(_row)
                         break
@@ -2395,7 +2810,7 @@ if analyzed:
 
 # ── TEST DAL VIVO v7.5 ──
 st.divider()
-st.markdown("### 🧪 Test dal vivo (forward test) — modello congelato, app v7.6")
+st.markdown("### 🧪 Test dal vivo (forward test) — modello congelato, app v7.7")
 st.caption("Obiettivo dichiarato: almeno 100 pick con quota inserita prima del calcio d'inizio prima di trarre conclusioni sul ROI. Modello, selezione mercati, soglie Precisa (0.045 / 0.090), calibrazione ed esclusione Under 1.5 restano congelati durante il test. Se in futuro cambierà il modello, dovrà partire una nuova coorte di test separata.")
 # Avviso persistenza
 if supabase_configured():
@@ -2403,7 +2818,7 @@ if supabase_configured():
     if st.session_state.get("live_load_error"):
         st.warning(f"Caricamento da Supabase fallito: {st.session_state.get('live_load_error')}. Uso sessione locale: esporta CSV come backup.")
 else:
-    st.error("⚠️ REGISTRO NON PERSISTENTE: persistenza non configurata — i dati andranno persi al riavvio / ricaricamento. Configura Supabase nei Secrets (vedi GUIDA v7.6 qui sotto) oppure esporta il CSV dopo ogni sessione e reimportalo all'avvio. L'app NON finge di salvare.")
+    st.error("⚠️ REGISTRO NON PERSISTENTE: persistenza non configurata — i dati andranno persi al riavvio / ricaricamento. Configura Supabase nei Secrets (vedi GUIDA v7.7 qui sotto) oppure esporta il CSV dopo ogni sessione e reimportalo all'avvio. L'app NON finge di salvare.")
 # Risoluzione automatica dai risultati API
 if st.button("🔄 Risolvi pick conclusi dai risultati API", key="resolve_live"):
     _n = live_resolve_from_results(st.session_state.live_picks, results)
@@ -2411,6 +2826,64 @@ if st.button("🔄 Risolvi pick conclusi dai risultati API", key="resolve_live")
         supabase_upsert_many(st.session_state.live_picks)
     st.success(f"Risolti ora: {_n}. I pick risolti restano nel registro e non vengono riscritti.")
     st.rerun()
+# --- v7.7 Quote automatiche The Odds API (solo su pulsante esplicito) ---
+st.markdown("#### 🤖 Quote automatiche da The Odds API")
+st.caption(f"Riferimento fisso dichiarato prima: bookmaker in priorità {', '.join(ODDS_BOOKMAKER_PRIORITY)} (primo che offre il mercato, mai la quota migliore tra tutti). Regioni {ODDS_REGIONS}, quote decimali, Serie A ({ODDS_SPORT_KEY}). Nessuna chiamata automatica al caricamento: solo con i pulsanti qui sotto. Limite sicurezza: massimo {ODDS_MAX_EVENT_CALLS_PER_CLICK} chiamate per-evento per clic. Le combo restano da inserire a mano. Le quote automatiche servono a misurare il modello, non garantiscono valore né profitti.")
+_odds_key_present = bool(odds_api_key())
+if _odds_key_present:
+    st.success("Quote automatiche configurate: ODDS_API_KEY presente nei Secrets (chiave non mostrata).")
+else:
+    st.info("Quote automatiche non configurate: aggiungi ODDS_API_KEY nei Secrets di Streamlit Cloud per attivarle. L'inserimento manuale resta disponibile.")
+def _run_auto_odds(_mode):
+    if supabase_configured():
+        _cols_ready = supabase_auto_columns_ready()
+        if _cols_ready is False:
+            st.error("Colonne provenienza v7.7 mancanti in Supabase: nessuna chiamata API fatta e nessuna quota scritta, per non perdere fonte/bookmaker/timestamp. Esegui una volta questo SQL in Supabase (SQL Editor), poi riprova:")
+            st.code(AUTO_ODDS_SQL, language="sql")
+            return
+    _rep = update_auto_odds(st.session_state.live_picks, mode=_mode)
+    st.session_state["odds_last_report"] = _rep
+    if _rep["changed"] and supabase_configured():
+        _save_errors = []
+        for _r in _rep["changed"]:
+            _ok, _err = supabase_upsert_detailed(_r)
+            if _err:
+                _save_errors.append(_err)
+        if _save_errors:
+            st.warning("Salvataggio Supabase: " + " | ".join(sorted(set(_save_errors))))
+            if any("colonne v7.7" in e for e in _save_errors):
+                st.code(AUTO_ODDS_SQL, language="sql")
+    st.rerun()
+_cOA, _cOB = st.columns(2)
+with _cOA:
+    if st.button("Aggiorna quote automatiche", key="odds_update_real", disabled=not _odds_key_present):
+        _run_auto_odds("real")
+    st.caption("Compila solo quote reali vuote di pick validi futuri non-combo, solo prima del calcio d'inizio. Non sovrascrive mai una quota manuale.")
+with _cOB:
+    if st.button("Registra quote di chiusura", key="odds_update_closing", disabled=not _odds_key_present):
+        _run_auto_odds("closing")
+    st.caption(f"Compila solo chiusure vuote per partite che iniziano entro le prossime {ODDS_CLOSING_WINDOW_HOURS} ore. Una quota presa giorni prima non è una chiusura.")
+_rep_last = st.session_state.get("odds_last_report")
+if _rep_last:
+    _mode_lab = "quote reali" if _rep_last.get("mode") == "real" else "quote di chiusura"
+    _cred = _rep_last.get("credits") or {}
+    _cred_txt = f" Crediti The Odds API: rimasti {_cred.get('remaining','n/d')}, usati {_cred.get('used','n/d')}." if _cred else " Crediti: header non presenti nella risposta (o nessuna chiamata necessaria)."
+    st.info(f"Ultimo aggiornamento {_mode_lab}: compilati {len(_rep_last.get('filled',[]))}, non abbinati {len(_rep_last.get('unmatched',[]))}, combo manuali {len(_rep_last.get('combo_manual',[]))}, saltati {len(_rep_last.get('skipped',[]))}, chiamate API {_rep_last.get('calls',0)}.{_cred_txt}")
+    for _lab, _det in _rep_last.get("filled", []):
+        st.caption(f"✅ {_lab}: {_det}")
+    for _lab, _why in _rep_last.get("unmatched", []):
+        st.caption(f"⚠️ Non abbinato — {_lab}: {_why}. Campo lasciato vuoto.")
+    for _lab, _why in _rep_last.get("combo_manual", []):
+        st.caption(f"✏️ {_lab}: {_why}.")
+    for _lab, _why in _rep_last.get("skipped", []):
+        st.caption(f"⏭️ Saltato — {_lab}: {_why}.")
+    for _e in _rep_last.get("errors", []):
+        st.error(_e)
+# Combo senza quota sempre visibili
+_combo_pending = [r for r in st.session_state.live_picks if r.get("result") == "In attesa" and _odds_is_combo(r) and not r.get("odds_real")]
+if _combo_pending:
+    st.caption("Combo senza quota (da inserire a mano, non stimate): " + "; ".join([f"{str(r.get('match_datetime',''))[:10]} {r.get('home')} vs {r.get('away')} · {r.get('market_label')}" for r in _combo_pending]))
+
 # --- Inserimento / modifica quota per un pick registrato ---
 st.markdown("#### ✏️ Inserisci / modifica quota reale e quota di chiusura")
 st.caption("Campi editabili per ogni pick registrato: bookmaker, quota reale (anche per combo), quota di chiusura (prima del calcio d'inizio o subito dopo, stesso bookmaker se possibile), quote complete del mercato per de-vig. Timestamp automatico. Quote dopo il calcio d'inizio = marcate TARDIVE ed escluse dall'analisi principale (restano visibili). Modifica dopo il calcio d'inizio: conservata traccia (valore precedente + timestamp) in odds_history.")
@@ -2458,7 +2931,20 @@ if _valid_live:
           if _f2: _full["2"] = _f2
           if _fo: _full["O25"] = _fo
           if _fu: _full["U25"] = _fu
+          _prev_odds_real = _rec_live.get("odds_real"); _prev_closing = _rec_live.get("closing_odds")
+          _prev_src = (_rec_live.get("odds_source"), _rec_live.get("odds_bookmaker"), _rec_live.get("odds_fetched_at"))
+          _prev_csrc = (_rec_live.get("closing_source"), _rec_live.get("closing_bookmaker"), _rec_live.get("closing_fetched_at"))
           live_compute_odds_fields(_rec_live, _bk, _qr, (_qc if _qc else None), _full, _now3, str(_rec_live.get("match_datetime") or ""))
+          # v7.7 provenienza: quota cambiata a mano = manual; quota invariata = conserva fonte originale (anche automatica)
+          if _prev_odds_real is not None and float(_prev_odds_real) == float(_qr) and _prev_src[0]:
+              _rec_live["odds_source"], _rec_live["odds_bookmaker"], _rec_live["odds_fetched_at"] = _prev_src
+          else:
+              _rec_live["odds_source"] = "manual"; _rec_live["odds_bookmaker"] = _bk or ""; _rec_live["odds_fetched_at"] = _now3
+          if _qc:
+              if _prev_closing is not None and float(_prev_closing) == float(_qc) and _prev_csrc[0]:
+                  _rec_live["closing_source"], _rec_live["closing_bookmaker"], _rec_live["closing_fetched_at"] = _prev_csrc
+              else:
+                  _rec_live["closing_source"] = "manual"; _rec_live["closing_bookmaker"] = _bk or ""; _rec_live["closing_fetched_at"] = _now3
           _rec_live["played"] = (True if _played == "Sì" else (False if _played == "No" else None))
           _rec_live["played_reason"] = _reason or ""
           if supabase_configured():
@@ -2499,6 +2985,7 @@ if st.session_state.live_picks:
     if _st.get("n_excluded"):
         _ex_list = "; ".join([f"{str(r.get('match_datetime',''))[:10]} {r.get('home')} vs {r.get('away')} · {r.get('market_label')}" for r in _st.get("excluded", [])])
         st.warning(f"⚠️ {_st['n_excluded']} pick marcati '{EXCLUDED_RESULT}' (registrati a partita già giocata): fuori da ROI, CLV e conteggio verso i 100 pick, ma conservati nel registro qui sotto. Dettaglio: {_ex_list}")
+    st.caption(f"Quote reali nel registro valido: automatiche (the-odds-api) {_st.get('n_odds_auto',0)} · manuali/legacy senza fonte {_st.get('n_odds_manual',0)}. Le automatiche contano come le manuali solo se recuperate prima del calcio d'inizio.")
     _m = _st["main"]; _pl = _st["played_only"]
     cD1, cD2, cD3, cD4 = st.columns(4)
     with cD1: st.metric("Pick validi registrati", _st["n_registered"], f"esclusi {_st.get('n_excluded',0)}" if _st.get("n_excluded") else "")
@@ -2540,12 +3027,12 @@ if st.session_state.live_picks:
     import pandas as _pd4
     _df_live = _pd4.DataFrame(st.session_state.live_picks)
     # Mostra colonne leggibili, senza history JSON lungo
-    _cols = [c for c in ["match_datetime","league","home","away","market_label","market_group","prob_raw","prob_cal","edge_kl","fair_odds","fair_odds_margin","bookmaker","odds_real","odds_inserted_at","odds_late","closing_odds","implied_prob","implied_devig","edge_market","ev","beats_margin","played","played_reason","result","score","generated_at","app_version"] if c in _df_live.columns]
+    _cols = [c for c in ["match_datetime","league","home","away","market_label","market_group","prob_raw","prob_cal","edge_kl","fair_odds","fair_odds_margin","bookmaker","odds_real","odds_source","odds_bookmaker","odds_fetched_at","odds_inserted_at","odds_late","closing_odds","closing_source","closing_bookmaker","closing_fetched_at","implied_prob","implied_devig","edge_market","ev","beats_margin","played","played_reason","result","score","generated_at","app_version"] if c in _df_live.columns]
     st.dataframe(_df_live[_cols], hide_index=True, use_container_width=True)
     st.caption("Quote tardive (odds_late = True) sono escluse dall'analisi principale ma restano visibili qui. Per le combo, implied_prob = 1/quota (include aggio) se non hai inserito quote complete; con quote complete è de-vig.")
     # Export / Import CSV completo
     _csv_live = _pd4.DataFrame(st.session_state.live_picks).to_csv(index=False).encode("utf-8")
-    st.download_button("⬇️ Esporta registro test dal vivo (CSV completo)", _csv_live, "donny_live_test_v7.6.csv", "text/csv", use_container_width=True)
+    st.download_button("⬇️ Esporta registro test dal vivo (CSV completo)", _csv_live, "donny_live_test_v7.7.csv", "text/csv", use_container_width=True)
     _up_live = st.file_uploader("Importa registro test dal vivo (CSV completo)", type=["csv"], key="upload_live")
     if _up_live is not None:
         try:
@@ -2597,9 +3084,10 @@ else:
     st.info("Ancora nessun pick nel test dal vivo.")
 
 
-with st.expander("📖 GUIDA v7.6 — TEST DAL VIVO, persistenza Supabase, come leggere i numeri"):
+with st.expander("📖 GUIDA v7.7 — TEST DAL VIVO, persistenza Supabase, come leggere i numeri"):
     st.markdown(
-        "**Cosa è cambiato (v6.2 → v7.6)**\n"
+        "**Cosa è cambiato (v6.2 → v7.7)**\n"
+        "- **v7.7 (quote automatiche, modello invariato)**: pulsante Aggiorna quote automatiche da The Odds API (Serie A, regioni eu, bookmaker priorità pinnacle → bet365 → betfair_ex_eu, mai quota migliore) e pulsante separato Registra quote di chiusura (solo entro 6 ore dal calcio d'inizio). Compila solo campi vuoti, mai dopo il fischio per le quote reali, combo sempre a mano. Senza ODDS_API_KEY tutto come v7.6. Test partito il 24/12/2026: record esistenti non azzerati né duplicati.\n"
         "- **v7.6 (correzioni, modello invariato)**: niente partite già giocate tra le partite in programma né nel registro valido (pick registrati dopo il calcio d'inizio marcati Escluso — partita già giocata, fuori da ROI/CLV/conteggio 100); quota reale vuota di default con salvataggio bloccato se vuota o ≤ 1,00; dashboard con breakdown per gruppo, % che batte la chiusura con denominatore e niente None% a campione vuoto; guida Supabase completa qui sotto e supporto chiavi sb_publishable_. Test partito il 24/12/2026 con v7.5: i record esistenti non vengono azzerati né duplicati (stessa tabella, stessa chiave, stessi secrets).\n"
         "- **Backtest con soldi**: se carichi quote reali da football-data.co.uk (CSV gratuiti, senza chiave), il backtest calcola profitto, ROI%, drawdown massimo e curva del capitale a puntata fissa (default 10 €, modificabile). ROI solo dove la quota esiste (1X2 e Over/Under 2.5). Altri mercati: n/d, non inventato.\n"
         "- **Backtest lungo**: scegli 60 / 120 / 240 / 380 / Tutto. Sempre walk-forward: per ogni partita solo dati precedenti.\n"
@@ -2615,7 +3103,7 @@ with st.expander("📖 GUIDA v7.6 — TEST DAL VIVO, persistenza Supabase, come 
         "- **CLV**: non disponibile con football-data.co.uk (serve quota apertura + chiusura Pinnacle). Non mostriamo un CLV finto.\n"
         "\n**Passi per caricare e verificare**\n"
         "1. Scarica lo zip, sostituisci SOLO app.py (e GUIDA se presente) su GitHub in albertodeploy32/donny. Non caricare picks_log.csv: non è nello zip apposta.\n"
-        "2. Su Streamlit Cloud: Manage app → Reboot. Verifica in alto: deve dire v7.6.\n"
+        "2. Su Streamlit Cloud: Manage app → Reboot. Verifica in alto: deve dire v7.7.\n"
         "3. In sidebar: Carica quote reali → Esegui backtest 120 → Calibra per mercato → guarda Hit% vs Prob% e ROI.\n"
         "4. Prova Taratura soglie e Confronto esperimenti, ma non applicare nulla senza guardare il test out-of-sample.\n"
         "5. Controlla Storico pick: i pick di oggi devono esserci una sola volta anche se ricarichi.\n"
@@ -2623,16 +3111,16 @@ with st.expander("📖 GUIDA v7.6 — TEST DAL VIVO, persistenza Supabase, come 
         "In questa chat non ho connessione a football-data.org né a football-data.co.uk, quindi NON ho potuto eseguire il backtest lungo con dati reali qui. Non ho inventato numeri. I numeri prima/dopo veri li vedi tu nell'app dopo aver caricato la v7.5, sullo stesso periodo: confronta Log-loss, 1X2%, Pick, Hit% vs Prob% e ROI tra v6.2 (senza calibrazione, senza quote) e v7.5 (con calibrazione + quote). Se la calibrazione non migliora Hit% vs Prob% sul test separato, disattivala (basta non premere Calibra). Se Riposo/Forma peggiorano, lasciali OFF."
     )
 
-    st.markdown("**Persistenza Supabase — configurazione completa (allineata a GUIDA_v7.6.md e supabase_live_picks.sql)**")
+    st.markdown("**Persistenza Supabase — configurazione completa (allineata a GUIDA_v7.7.md e supabase_live_picks.sql)**")
     st.markdown(
         "- **Secrets Streamlit Cloud** (Manage app → Settings → Secrets), nomi esatti: `SUPABASE_URL` e `SUPABASE_KEY`. Esempio:\n"
         "`SUPABASE_URL = \"https://TUO-PROGETTO.supabase.co\"`\n"
         "`SUPABASE_KEY = \"la-tua-chiave\"`\n"
         "- **Tabella**: `public.live_picks`, chiave primaria `key` (id partita + mercato), stessa chiave di deduplica/upsert. Non cambiare schema né nomi secrets: i record del test partito il 24/12/2026 devono restare.\n"
-        "- **Chiavi**: anon legacy (`eyJ...`) → header `apikey` + `Authorization: Bearer`. Nuova publishable (`sb_publishable_...`) → solo header `apikey`, NON `Authorization` (non è un JWT). **Mai** chiave secret/service_role (`sb_secret_...`) nell'app, nel codice o su GitHub: l'app la rifiuta.\n"
+        "- **Chiave Supabase da usare: anon public** (legacy, inizia con `eyJ`) → header `apikey` + `Authorization: Bearer`. **NON** la service_role/secret: bypassa le policy RLS e non va mai messa nei secrets di questa app, nel codice o su GitHub; l'app la rifiuta. La publishable (`sb_publishable_...`), se la usi, va solo in `apikey`, NON in `Authorization` (non è un JWT).\n"
         "- **Grant API**: nei progetti nuovi le tabelle non sono esposte all'API di default, servono anche `grant usage on schema public` e `grant select, insert, update, delete` sulla tabella a `anon`/`authenticated` (nello SQL qui sotto). Rieseguire lo SQL è sicuro: `create table if not exists` + grant non cancellano i dati.\n"
         "- **Verifica**: banner verde 'Registro persistente: Supabase configurato' nella sezione Test dal vivo. Se vedi l'avviso rosso REGISTRO NON PERSISTENTE, secrets mancanti o errati: l'app non finge di salvare, esporta CSV come backup.\n"
-        "- **Passi**: supabase.com → New project (Free, regione EU) → SQL Editor → incolla lo SQL qui sotto → Run → Settings → API → copia Project URL e anon public (o publishable) key → Streamlit Cloud Secrets come sopra → Reboot."
+        "- **Passi**: supabase.com → New project (Free, regione EU) → SQL Editor → incolla lo SQL qui sotto → Run → Settings → API → copia Project URL e anon public key (legacy eyJ, mai service_role/secret) → Streamlit Cloud Secrets come sopra → Reboot."
     )
     st.code(
         "create table if not exists public.live_picks (\n"
@@ -2664,4 +3152,16 @@ with st.expander("📖 GUIDA v7.6 — TEST DAL VIVO, persistenza Supabase, come 
         language="sql",
     )
 
-st.html('<div class="disclaimer">MODELLO STATISTICO. NESSUNA GARANZIA DI VINCITA. Donny è uno strumento di analisi, non un consiglio di gioco.<br>V7.6 · Dixon-Coles · Rating casa/trasferta separati · KL pick</div>')
+    st.markdown("**Quote automatiche The Odds API (v7.7) — configurazione**")
+    st.markdown(
+        "- Crea la chiave gratuita su **the-odds-api.com** (piano gratuito: **500 crediti al mese**; Donny ne consuma pochi perché chiama solo su pulsante esplicito, solo per pick validi futuri senza quota, bulk h2h/totals e mercati aggiuntivi per-evento solo dove servono, massimo 10 chiamate per-evento per clic).\n"
+        "- Streamlit Cloud → Manage app → Settings → Secrets, aggiungi una riga: `ODDS_API_KEY = \"la-tua-chiave\"` (nome piatto, esattamente così). Mai chiave nel codice, su GitHub o in chat.\n"
+        "- Senza `ODDS_API_KEY` l'app funziona come v7.6 e mostra: Quote automatiche non configurate. Inserimento manuale sempre disponibile e prioritario: l'automatico compila solo campi vuoti e non sovrascrive mai una quota manuale.\n"
+        "- Bookmaker riferimento fisso dichiarato: **pinnacle**, poi **bet365**, poi **betfair_ex_eu**; mai la quota migliore tra tutti. Ogni quota automatica registra fonte the-odds-api, bookmaker e data/ora recupero.\n"
+        "- Quote reali automatiche solo prima del calcio d'inizio. Chiusura automatica solo con pulsante Registra quote di chiusura e solo entro 6 ore dal calcio d'inizio. Combo: quota da inserire a mano, mai stimata o moltiplicata.\n"
+        "- Crediti rimasti/usati mostrati dopo ogni aggiornamento dagli header x-requests-remaining / x-requests-used, se presenti. Le quote automatiche servono a misurare il modello, non garantiscono valore né profitti.\n"
+        "- **Una tantum in Supabase**: esegui lo SQL qui sotto (colonne provenienza, idempotente) in SQL Editor. Se mancano, l'app lo dice, mostra lo SQL e non fa chiamate API per non perdere la provenienza."
+    )
+    st.code(AUTO_ODDS_SQL, language="sql")
+
+st.html('<div class="disclaimer">MODELLO STATISTICO. NESSUNA GARANZIA DI VINCITA. Donny è uno strumento di analisi, non un consiglio di gioco.<br>V7.7 · Dixon-Coles · Rating casa/trasferta separati · KL pick</div>')

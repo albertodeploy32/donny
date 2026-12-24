@@ -40,7 +40,13 @@ create table if not exists public.live_picks (
   score text,
   resolved_at text,
   manual_correction boolean default false,
-  manual_note text
+  manual_note text,
+  odds_source text,
+  odds_bookmaker text,
+  odds_fetched_at text,
+  closing_source text,
+  closing_bookmaker text,
+  closing_fetched_at text
 );
 create index if not exists live_picks_match_datetime_idx on public.live_picks (match_datetime);
 create index if not exists live_picks_market_group_idx on public.live_picks (market_group);
@@ -53,3 +59,12 @@ drop policy if exists "anon read live_picks" on public.live_picks;
 drop policy if exists "anon write live_picks" on public.live_picks;
 create policy "anon read live_picks" on public.live_picks for select using (true);
 create policy "anon write live_picks" on public.live_picks for all using (true) with check (true);
+
+-- v7.7: colonne provenienza quote automatiche/manuali.
+-- Da eseguire UNA VOLTA in Supabase SQL Editor se la tabella esiste gia' (idempotente, non cancella dati).
+alter table public.live_picks add column if not exists odds_source text;
+alter table public.live_picks add column if not exists odds_bookmaker text;
+alter table public.live_picks add column if not exists odds_fetched_at text;
+alter table public.live_picks add column if not exists closing_source text;
+alter table public.live_picks add column if not exists closing_bookmaker text;
+alter table public.live_picks add column if not exists closing_fetched_at text;
