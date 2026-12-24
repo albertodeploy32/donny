@@ -53,12 +53,16 @@ create index if not exists live_picks_market_group_idx on public.live_picks (mar
 -- v7.6: grant API (nei progetti nuovi le tabelle non sono esposte all'API di default).
 -- Rieseguire questo SQL e' sicuro: non cancella i dati esistenti.
 grant usage on schema public to anon, authenticated;
-grant select, insert, update, delete on table public.live_picks to anon, authenticated;
+grant select, insert, update on table public.live_picks to anon, authenticated;
 alter table public.live_picks enable row level security;
 drop policy if exists "anon read live_picks" on public.live_picks;
 drop policy if exists "anon write live_picks" on public.live_picks;
-create policy "anon read live_picks" on public.live_picks for select using (true);
-create policy "anon write live_picks" on public.live_picks for all using (true) with check (true);
+drop policy if exists "live_picks select anon authenticated" on public.live_picks;
+drop policy if exists "live_picks insert anon authenticated" on public.live_picks;
+drop policy if exists "live_picks update anon authenticated" on public.live_picks;
+create policy "live_picks select anon authenticated" on public.live_picks for select to anon, authenticated using (true);
+create policy "live_picks insert anon authenticated" on public.live_picks for insert to anon, authenticated with check (true);
+create policy "live_picks update anon authenticated" on public.live_picks for update to anon, authenticated using (true) with check (true);
 
 -- v7.7: colonne provenienza quote automatiche/manuali.
 -- Da eseguire UNA VOLTA in Supabase SQL Editor se la tabella esiste gia' (idempotente, non cancella dati).
@@ -68,3 +72,19 @@ alter table public.live_picks add column if not exists odds_fetched_at text;
 alter table public.live_picks add column if not exists closing_source text;
 alter table public.live_picks add column if not exists closing_bookmaker text;
 alter table public.live_picks add column if not exists closing_fetched_at text;
+
+-- v7.7.1: policy RLS esplicite select/insert/update per anon e authenticated.
+-- Da eseguire UNA VOLTA in Supabase SQL Editor se le quote automatiche non restano salvate
+-- (idempotente, non cancella dati). La policy UPDATE serve perche' le quote si scrivono
+-- con PATCH sulla riga esistente usando la chiave anon public.
+grant usage on schema public to anon, authenticated;
+grant select, insert, update on table public.live_picks to anon, authenticated;
+alter table public.live_picks enable row level security;
+drop policy if exists "anon read live_picks" on public.live_picks;
+drop policy if exists "anon write live_picks" on public.live_picks;
+drop policy if exists "live_picks select anon authenticated" on public.live_picks;
+drop policy if exists "live_picks insert anon authenticated" on public.live_picks;
+drop policy if exists "live_picks update anon authenticated" on public.live_picks;
+create policy "live_picks select anon authenticated" on public.live_picks for select to anon, authenticated using (true);
+create policy "live_picks insert anon authenticated" on public.live_picks for insert to anon, authenticated with check (true);
+create policy "live_picks update anon authenticated" on public.live_picks for update to anon, authenticated using (true) with check (true);

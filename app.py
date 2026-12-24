@@ -1241,7 +1241,7 @@ try:
 except Exception:
     pass
 
-st.set_page_config(page_title="Donny v7.7", page_icon="⚽", layout="wide", initial_sidebar_state="expanded")
+st.set_page_config(page_title="Donny v7.7.1", page_icon="⚽", layout="wide", initial_sidebar_state="expanded")
 
 API = "https://api.football-data.org/v4"
 TZ = ZoneInfo("Europe/Rome")
@@ -1407,7 +1407,7 @@ def load_league(code, key):
 
 
 # ── v7.5 TEST DAL VIVO (forward test) — MODELLO CONGELATO, solo registrazione ──
-LIVE_TEST_VERSION = "v7.7"
+LIVE_TEST_VERSION = "v7.7.1"
 LIVE_STAKE = 10.0
 LIVE_FIELDS = ["key","match_id","match_datetime","league","home","away","market_key","market_label","market_group","prob_raw","prob_cal","edge_kl","fair_odds","fair_odds_margin","generated_at","app_version","settings","played","played_reason","bookmaker","odds_real","odds_inserted_at","odds_late","odds_history","closing_odds","closing_inserted_at","closing_late","full_odds_1","full_odds_X","full_odds_2","full_odds_O25","full_odds_U25","implied_prob","implied_devig","edge_market","ev","beats_margin","result","score","resolved_at","manual_correction","manual_note","odds_source","odds_bookmaker","odds_fetched_at","closing_source","closing_bookmaker","closing_fetched_at"]
 
@@ -1603,33 +1603,129 @@ def supabase_auto_columns_ready():
     except Exception:
         return None
 
-def supabase_upsert_detailed(rec):
-    """Ritorna (ok, errore_oppure_None). Se mancano le colonne v7.7, riprova senza
-    (il salvataggio manuale continua a funzionare) e segnala l'errore colonne."""
+SUPABASE_RLS_SQL = """grant usage on schema public to anon, authenticated;
+grant select, insert, update on table public.live_picks to anon, authenticated;
+alter table public.live_picks enable row level security;
+drop policy if exists "anon read live_picks" on public.live_picks;
+drop policy if exists "anon write live_picks" on public.live_picks;
+drop policy if exists "live_picks select anon authenticated" on public.live_picks;
+drop policy if exists "live_picks insert anon authenticated" on public.live_picks;
+drop policy if exists "live_picks update anon authenticated" on public.live_picks;
+create policy "live_picks select anon authenticated" on public.live_picks for select to anon, authenticated using (true);
+create policy "live_picks insert anon authenticated" on public.live_picks for insert to anon, authenticated with check (true);
+create policy "live_picks update anon authenticated" on public.live_picks for update to anon, authenticated using (true) with check (true);"""
+
+REAL_ODDS_FIELDS = ["bookmaker","odds_real","odds_inserted_at","odds_late","odds_source","odds_bookmaker","odds_fetched_at","full_odds_1","full_odds_X","full_odds_2","full_odds_O25","full_odds_U25","implied_prob","implied_devig","edge_market","ev","beats_margin"]
+CLOSING_ODDS_FIELDS = ["closing_odds","closing_inserted_at","closing_late","closing_source","closing_bookmaker","closing_fetched_at"]
+
+def _supabase_payload(rec, fields=None):
+    """Payload solo con colonne note. jsonb come oggetti nativi, non stringhe JSON."""
+    import copy as _cp, json as _js
+    src = rec or {}
+    keys = fields if fields is not None else [f for f in LIVE_FIELDS if f in src]
+    payload = {}
+    for k in keys:
+        if k not in LIVE_FIELDS:
+            continue
+        v = _cp.deepcopy(src.get(k))
+        if k in ("odds_history", "settings") and isinstance(v, str):
+            try:
+                v = _js.loads(v)
+            except Exception:
+                v = [] if k == "odds_history" else {}
+        if k == "odds_history" and v is None:
+            v = []
+        if k == "settings" and v is None:
+            v = {}
+        payload[k] = v
+    return payload
+
+def _supabase_error_text(r):
+    try:
+        return f"Supabase {r.status_code}: {str(r.text)[:300]}"
+    except Exception:
+        return "Supabase: errore senza dettaglio"
+
+def supabase_patch_fields(rec_key, fields):
+    """v7.7.1: PATCH solo campi indicati, con return=representation.
+    Ritorna (riga_aggiornata_o_None, errore_o_None). Risposta [] = nessuna riga
+    aggiornata (policy UPDATE RLS mancante o chiave assente): e' un errore, mai successo."""
+    url, key = _supabase_cfg()
+    if not url:
+        return (None, "non configurato")
+    if not rec_key:
+        return (None, "chiave record mancante")
+    try:
+        import requests as _rq
+        payload = _supabase_payload(fields, fields=[f for f in (fields or {}) if f != "key"])
+        if not payload:
+            return (None, "nessun campo da aggiornare")
+        _h = _supabase_headers(key, {"Content-Type": "application/json", "Prefer": "return=representation"})
+        if _h is None:
+            return (None, "chiave secret/service_role non ammessa: usa anon public legacy (eyJ...)")
+        r = _rq.patch(f"{url}/rest/v1/live_picks", headers=_h,
+                      params={"key": f"eq.{rec_key}", "select": "*"}, json=payload, timeout=15)
+        if r.status_code in (200, 201):
+            rows = r.json() if r.text else []
+            if isinstance(rows, list) and rows:
+                return (rows[0], None)
+            return (None, "Supabase ha risposto senza restituire la riga aggiornata: policy UPDATE RLS probabilmente mancante per anon, oppure record assente. Esegui lo SQL policy nella GUIDA.")
+        return (None, _supabase_error_text(r))
+    except Exception as e:
+        return (None, f"Supabase PATCH fallita: {type(e).__name__}")
+
+def supabase_insert_ignore(rec):
+    """v7.7.1 auto-registrazione: inserisce solo se la chiave non esiste.
+    Ritorna (inserito_bool, errore_o_None). Se esiste gia', non tocca nulla:
+    mai azzerare quota/bookmaker/provenienza gia' salvati."""
     url, key = _supabase_cfg()
     if not url:
         return (False, "non configurato")
     try:
-        import requests as _rq, json as _js, copy as _cp
-        payload = _cp.deepcopy(rec)
-        for jf in ("odds_history","settings"):
-            if not isinstance(payload.get(jf), str):
-                payload[jf] = _js.dumps(payload.get(jf) or {})
-        _h = _supabase_headers(key, {"Content-Type": "application/json", "Prefer": "resolution=merge-duplicates"})
+        import requests as _rq
+        payload = _supabase_payload(rec)
+        _h = _supabase_headers(key, {"Content-Type": "application/json", "Prefer": "resolution=ignore-duplicates,return=representation"})
         if _h is None:
             return (False, "chiave secret/service_role non ammessa: usa anon public legacy (eyJ...)")
-        r = _rq.post(f"{url}/rest/v1/live_picks", headers=_h, params={"on_conflict": "key"}, json=payload, timeout=15)
-        if r.status_code in (200, 201, 204):
-            return (True, None)
-        _err = f"Supabase {r.status_code}: {r.text[:300]}"
+        r = _rq.post(f"{url}/rest/v1/live_picks", headers=_h, params={"on_conflict": "key", "select": "*"}, json=payload, timeout=15)
+        if r.status_code in (200, 201):
+            rows = r.json() if r.text else []
+            return (bool(isinstance(rows, list) and rows), None)
+        return (False, _supabase_error_text(r))
+    except Exception as e:
+        return (False, f"Supabase insert fallita: {type(e).__name__}")
+
+def supabase_upsert_detailed(rec):
+    """Upsert verificato: successo solo se PostgREST restituisce la riga.
+    Se mancano le colonne provenienza, riprova senza e segnala."""
+    url, key = _supabase_cfg()
+    if not url:
+        return (False, "non configurato")
+    try:
+        import requests as _rq
+        payload = _supabase_payload(rec)
+        _h = _supabase_headers(key, {"Content-Type": "application/json", "Prefer": "resolution=merge-duplicates,return=representation"})
+        if _h is None:
+            return (False, "chiave secret/service_role non ammessa: usa anon public legacy (eyJ...)")
+        r = _rq.post(f"{url}/rest/v1/live_picks", headers=_h, params={"on_conflict": "key", "select": "*"}, json=payload, timeout=15)
+        if r.status_code in (200, 201):
+            rows = r.json() if r.text else []
+            if isinstance(rows, list) and rows:
+                return (True, None)
+            return (False, "Supabase ha risposto senza restituire la riga salvata: policy UPDATE RLS probabilmente mancante per anon. Esegui lo SQL policy nella GUIDA.")
+        _err = _supabase_error_text(r)
         if any(c in _err for c in AUTO_ODDS_COLUMNS) or "PGRST204" in _err:
             payload2 = {k: v for k, v in payload.items() if k not in AUTO_ODDS_COLUMNS}
-            r2 = _rq.post(f"{url}/rest/v1/live_picks", headers=_h, params={"on_conflict": "key"}, json=payload2, timeout=15)
-            if r2.status_code in (200, 201, 204):
-                return (True, "colonne v7.7 mancanti: salvato senza provenienza, esegui lo SQL nella GUIDA")
+            r2 = _rq.post(f"{url}/rest/v1/live_picks", headers=_h, params={"on_conflict": "key", "select": "*"}, json=payload2, timeout=15)
+            if r2.status_code in (200, 201):
+                rows2 = r2.json() if r2.text else []
+                if isinstance(rows2, list) and rows2:
+                    return (True, "colonne provenienza mancanti: salvato senza provenienza, esegui lo SQL nella GUIDA")
+                return (False, "Supabase ha risposto senza restituire la riga salvata: policy UPDATE RLS probabilmente mancante per anon. Esegui lo SQL policy nella GUIDA.")
+            return (False, _supabase_error_text(r2))
         return (False, _err)
     except Exception as e:
-        return (False, str(e))
+        return (False, f"Supabase upsert fallita: {type(e).__name__}")
 
 def supabase_upsert(rec):
     ok, _err = supabase_upsert_detailed(rec)
@@ -1641,6 +1737,89 @@ def supabase_upsert_many(recs):
         if not supabase_upsert(r):
             ok = False
     return ok
+
+def supabase_fetch_by_keys(keys):
+    """Rilettura mirata da Supabase. Ritorna (dict chiave->riga, errore_o_None)."""
+    url, key = _supabase_cfg()
+    if not url:
+        return ({}, "non configurato")
+    keys = [str(k) for k in (keys or []) if k]
+    if not keys:
+        return ({}, None)
+    try:
+        import requests as _rq
+        _h = _supabase_headers(key)
+        if _h is None:
+            return ({}, "chiave secret/service_role non ammessa: usa anon public legacy (eyJ...)")
+        quoted = ",".join('"' + k.replace('"', '') + '"' for k in keys)
+        r = _rq.get(f"{url}/rest/v1/live_picks", headers=_h,
+                    params={"select": "*", "key": f"in.({quoted})"}, timeout=15)
+        if r.status_code == 200:
+            return ({row.get("key"): row for row in (r.json() or [])}, None)
+        return ({}, _supabase_error_text(r))
+    except Exception as e:
+        return ({}, f"Supabase rilettura fallita: {type(e).__name__}")
+
+def _values_match(expected, actual):
+    if expected is None or expected == "":
+        return actual is None or actual == ""
+    if isinstance(expected, bool):
+        return actual is expected
+    if isinstance(expected, (int, float)):
+        try:
+            return actual is not None and abs(float(actual) - float(expected)) < 1e-9
+        except Exception:
+            return False
+    return str(actual) == str(expected)
+
+def verify_written_records(recs, fields):
+    """Confronta i campi scritti con la rilettura Supabase.
+    Ritorna (chiavi_confermate_set, errori_lista)."""
+    recs = list(recs or [])
+    if not recs:
+        return (set(), [])
+    rows, err = supabase_fetch_by_keys([r.get("key") for r in recs])
+    if err:
+        return (set(), [f"Rilettura di verifica fallita: {err}"])
+    confirmed = set(); errors = []
+    for rec in recs:
+        row = rows.get(rec.get("key"))
+        label = f"{rec.get('home')} vs {rec.get('away')} · {rec.get('market_label')}"
+        if row is None:
+            errors.append(f"{label}: riga non trovata nella rilettura Supabase")
+            continue
+        bad = [f for f in fields if not _values_match(rec.get(f), row.get(f))]
+        if bad:
+            errors.append(f"{label}: rilettura diversa per {', '.join(bad)} (atteso quota {rec.get('odds_real') or rec.get('closing_odds')}, letto quota {row.get('odds_real') if 'odds_real' in fields else row.get('closing_odds')})")
+        else:
+            confirmed.add(rec.get("key"))
+    return (confirmed, errors)
+
+def supabase_writable_preflight(sample_rec, mode="real"):
+    """Controllo preventivo scrivibilita' PRIMA di consumare crediti API:
+    PATCH no-op (stesso valore attuale) su una riga esistente, con verifica riga restituita.
+    Ritorna (ok, errore_o_None)."""
+    if sample_rec is None:
+        return (True, None)
+    field = "odds_source" if mode == "real" else "closing_source"
+    row, err = supabase_patch_fields(sample_rec.get("key"), {field: sample_rec.get(field)})
+    if err:
+        return (False, err)
+    if row is None:
+        return (False, "preflight Supabase senza riga restituita")
+    return (True, None)
+
+def persist_records_verified(recs, fields, verify_fields=None):
+    """PATCH campi + rilettura di verifica. Ritorna (chiavi_confermate, errori).
+    verify_fields: sottoinsieme da confrontare (default: tutti i campi scritti)."""
+    errors = []
+    for rec in recs or []:
+        _row, err = supabase_patch_fields(rec.get("key"), {f: rec.get(f) for f in fields})
+        if err:
+            errors.append(f"{rec.get('home')} vs {rec.get('away')} · {rec.get('market_label')}: {err}")
+    _vf = verify_fields if verify_fields is not None else fields
+    confirmed, verr = verify_written_records(recs, _vf)
+    return (confirmed, errors + verr)
 
 def live_record_from_pick(f, pk, league_name, precise, min_kl, min_edge):
     import datetime as _dt
@@ -1823,32 +2002,9 @@ def _odds_match_event(rec, events):
         return (None, "partita trovata ma data/orario diverso oltre 12 ore")
     return (None, "partita non trovata in The Odds API")
 
-def _odds_bookmaker_market(event, api_market):
-    """Primo bookmaker della priorità fissa che offre il mercato. Mai quota migliore tra tutti."""
-    bks = {b.get("key"): b for b in (event.get("bookmakers") or [])}
-    for bk_key in ODDS_BOOKMAKER_PRIORITY:
-        bk = bks.get(bk_key)
-        if not bk:
-            continue
-        for mk in bk.get("markets") or []:
-            if mk.get("key") == api_market and mk.get("outcomes"):
-                return (bk_key, mk)
-    return (None, None)
-
-def _odds_price_for_pick(rec, event):
-    """Ritorna (quota, bookmaker, full_odds_dict, motivo_se_none)."""
+def _odds_extract_price(rec, event, api_market, outcomes):
+    """Prezzo dell'esito cercato in questi outcomes, o None. Nessuna scelta bookmaker qui."""
     mk_key = rec.get("market_key")
-    api_market = _odds_needed_api_market(mk_key)
-    if api_market is None:
-        return (None, None, {}, "mercato non supportato da The Odds API")
-    bk_key, market = _odds_bookmaker_market(event, api_market)
-    if market is None:
-        # Distingui mercato assente del tutto vs bookmaker priorità assenti
-        any_market = any(m.get("key") == api_market for b in (event.get("bookmakers") or []) for m in (b.get("markets") or []))
-        if any_market:
-            return (None, None, {}, f"mercato {api_market} offerto ma nessun bookmaker della priorità fissa ({', '.join(ODDS_BOOKMAKER_PRIORITY)})")
-        return (None, None, {}, f"mercato {api_market} non offerto per questa partita")
-    outcomes = market.get("outcomes") or []
     home = event.get("home_team", ""); away = event.get("away_team", "")
     price = None
     if api_market == "h2h":
@@ -1874,16 +2030,16 @@ def _odds_price_for_pick(rec, event):
             if raw in ("1X", "X2", "12"):
                 code = raw
             else:
-                has_home = ("home" in low) or (hn and hn in _odds_canonical(raw)) or (home and home.lower() in low)
-                has_away = ("away" in low) or (an and an in _odds_canonical(raw)) or (away and away.lower() in low)
-                has_draw = "draw" in low
-                # Evita falso has_home quando il nome contiene solo away/draw: ricontrolla parti separate da /
-                parts = [p.strip() for p in raw.split("/")]
+                parts = [pp.strip() for pp in raw.split("/")]
                 if len(parts) == 2:
-                    pc = [_odds_canonical(p) if p.lower() not in ("draw", "home", "away") else p.lower() for p in parts]
+                    pc = [_odds_canonical(pp) if pp.lower() not in ("draw", "home", "away") else pp.lower() for pp in parts]
                     has_home = ("home" in pc) or (hn in pc)
                     has_away = ("away" in pc) or (an in pc)
                     has_draw = "draw" in pc
+                else:
+                    has_home = ("home" in low) or (home and home.lower() in low)
+                    has_away = ("away" in low) or (away and away.lower() in low)
+                    has_draw = "draw" in low
                 code = "1X" if (has_home and has_draw) else ("X2" if (has_draw and has_away) else ("12" if (has_home and has_away) else None))
             if code == mk_key:
                 price = o.get("price"); break
@@ -1892,9 +2048,13 @@ def _odds_price_for_pick(rec, event):
         for o in outcomes:
             if str(o.get("name", "")).lower() == want:
                 price = o.get("price"); break
-    if price is None or float(price) <= 1.00:
-        return (None, bk_key, {}, f"esito {rec.get('market_label')} non offerto da {bk_key} nel mercato {api_market}")
-    # Quote complete per de-vig dallo stesso bookmaker, solo h2h/totals 2.5
+    try:
+        return float(price) if price is not None and float(price) > 1.00 else None
+    except Exception:
+        return None
+
+def _odds_full_from_outcomes(event, api_market, outcomes):
+    home = event.get("home_team", ""); away = event.get("away_team", "")
     full = {}
     if api_market == "h2h":
         for o in outcomes:
@@ -1914,8 +2074,35 @@ def _odds_price_for_pick(rec, event):
                         full["U25"] = o.get("price")
             except Exception:
                 continue
-    full = {k: float(v) for k, v in full.items() if v and float(v) > 1.00}
-    return (float(price), bk_key, full, None)
+    return {k: float(v) for k, v in full.items() if v and float(v) > 1.00}
+
+def _odds_price_for_pick(rec, event):
+    """v7.7.1 fallback per esito: prova pinnacle, bet365, betfair_ex_eu in ordine
+    finche' uno offre l'esito cercato. Mai quota migliore tra tutti.
+    Ritorna (quota, bookmaker, full_odds_dict, motivo_se_none)."""
+    mk_key = rec.get("market_key")
+    api_market = _odds_needed_api_market(mk_key)
+    if api_market is None:
+        return (None, None, {}, "mercato non supportato da The Odds API")
+    bks = {b.get("key"): b for b in (event.get("bookmakers") or [])}
+    tried = []
+    for bk_key in ODDS_BOOKMAKER_PRIORITY:
+        bk = bks.get(bk_key)
+        market = None
+        if bk:
+            for mk in bk.get("markets") or []:
+                if mk.get("key") == api_market and mk.get("outcomes"):
+                    market = mk; break
+        if market is None:
+            tried.append(f"{bk_key} (mercato {api_market} non offerto)")
+            continue
+        outcomes = market.get("outcomes") or []
+        price = _odds_extract_price(rec, event, api_market, outcomes)
+        if price is None:
+            tried.append(f"{bk_key} (esito {rec.get('market_label')} non offerto nel mercato {api_market})")
+            continue
+        return (price, bk_key, _odds_full_from_outcomes(event, api_market, outcomes), None)
+    return (None, None, {}, f"esito {rec.get('market_label')} non offerto da nessun bookmaker della priorita'; provati: {'; '.join(tried)}")
 
 def _recompute_market_fields(rec):
     p = float(rec.get("prob_cal") or 0); q = float(rec.get("odds_real") or 0)
@@ -2219,7 +2406,7 @@ if "bt_last" not in st.session_state:
 
 with st.sidebar:
     st.markdown("### ⚽ Donny")
-    st.caption("v7.7 · Dixon-Coles · KL pick · Calibrazione per mercato · TEST DAL VIVO")
+    st.caption("v7.7.1 · Dixon-Coles · KL pick · Calibrazione per mercato · TEST DAL VIVO")
     league_name = st.selectbox("Campionato", list(LEAGUES))
     code = LEAGUES[league_name]
     only_picks = st.toggle("Mostra solo partite con pick", value=False)
@@ -2441,7 +2628,7 @@ avg_xg = (sum(r["lh"] + r["la"] for _, r in analyzed) / max(len(analyzed), 1)) i
 st.html(f"""
 <div class="hero">
   <div>
-    <h1>⚽ Donny <span style="color:#00e676">v7.7</span></h1>
+    <h1>⚽ Donny <span style="color:#00e676">v7.7.1</span></h1>
     <p>{meta['flag']} {html.escape(league_name)} · Rating casa/trasferta separati · Pick con divergenza KL · Probabilità calibrate · Boost 1 + Over 1.5</p>
   </div>
   <div class="hero-badge">✦ {n_picks} PICK · {n_strong} FORTI</div>
@@ -2548,21 +2735,37 @@ if not st.session_state.live_loaded:
 # Idempotente: al ricaricamento non ricompaiono duplicati né esclusi nuovi; i record validi (es. 2-5 gennaio 2027) non vengono toccati.
 _changed_excluded = live_mark_excluded_past(st.session_state.live_picks, results)
 if _changed_excluded and supabase_configured():
-    supabase_upsert_many(_changed_excluded)
+    for _ex in _changed_excluded:
+        supabase_patch_fields(_ex.get("key"), {"result": _ex.get("result"), "manual_note": _ex.get("manual_note")})
 if precise:
+    _ignored_existing = False
     for f, res in analyzed:
         pk = res.get("pick")
         if pk and f["dt"] > datetime.now(timezone.utc):
             _rec = live_record_from_pick(f, pk, league_name, precise, _active_kl, _active_edge)
-            _before = next((dict(x) for x in st.session_state.live_picks if x.get("key") == _rec["key"]), None)
             _merged, _is_new = live_upsert_record(st.session_state.live_picks, _rec)
-            # Upsert solo se nuovo o davvero cambiato: ricaricare non riscrive i record esistenti.
-            if supabase_configured() and (_is_new or _before != _merged):
-                supabase_upsert(_merged)
+            # v7.7.1: auto-registrazione INSERT-ONLY. Una riga gia' presente in Supabase
+            # non viene mai riscritta al caricamento: quota, bookmaker, provenienza,
+            # giocato e risoluzione salvati non possono essere azzerati da qui.
+            if supabase_configured() and _is_new:
+                _inserted, _ins_err = supabase_insert_ignore(_merged)
+                if _ins_err:
+                    st.session_state["live_load_error"] = f"Auto-registrazione non salvata: {_ins_err}"
+                elif not _inserted:
+                    _ignored_existing = True
+            elif supabase_configured() and not _is_new:
+                pass  # esistente in sessione: nessuna scrittura, merge preserva i campi compilati
             # Compat: tieni anche picks_log legacy per non rompere export vecchi
             _lk = _merged["key"]
             if not any(x.get("_key") == _lk for x in st.session_state.picks_log):
                 st.session_state.picks_log.append({"_key": _lk, "Data": f["dt"].astimezone(TZ).strftime("%Y-%m-%d %H:%M"), "Campionato": league_name, "Partita": f"{f['home']} vs {f['away']}", "Mercato": pk["label"], "Prob grezza %": round(100*pk.get("prob_raw", pk["prob"]),1), "Prob calibrata %": round(100*pk["prob"],1), "Quota minima": round(pk["fair_odds"],2), "Quota reale": None, "Risultato": "In attesa", "Profitto €": None, "fixture_id": f["id"]})
+
+    if supabase_configured() and _ignored_existing:
+        # La riga esisteva gia' in Supabase ma non in sessione: rileggi il registro
+        # cosi' dashboard e quote mostrano la fonte vera, non la copia vuota locale.
+        _reloaded, _rel_err = supabase_load()
+        if _rel_err is None and _reloaded:
+            st.session_state.live_picks = _reloaded
 
 # ── BACKTEST DETTAGLIATO (main) ──
 if bt is not None:
@@ -2754,12 +2957,25 @@ if analyzed:
                         if _row.get("odds_real") is not None:
                             _hist.append({"quota_precedente": _row.get("odds_real"), "timestamp": _row.get("odds_inserted_at"), "tipo": "quota_reale"})
                         _row["odds_history"] = _hist
+                        _full_prev = {k: _row.get(k) for k in ("full_odds_1","full_odds_X","full_odds_2","full_odds_O25","full_odds_U25")}
                         live_compute_odds_fields(_row, _row.get("bookmaker") or "", _quota_reale, None, None, _now2, _f["dt"].astimezone(_dt2.timezone.utc).isoformat())
+                        for _k, _v in _full_prev.items():
+                            if _v and not _row.get(_k):
+                                _row[_k] = _v
+                        _recompute_market_fields(_row)
                         _row["odds_source"] = "manual"; _row["odds_bookmaker"] = _row.get("bookmaker") or ""; _row["odds_fetched_at"] = _now2
                         if supabase_configured():
-                            supabase_upsert(_row)
+                            _conf, _verr = persist_records_verified([_row], REAL_ODDS_FIELDS + ["odds_history"], verify_fields=REAL_ODDS_FIELDS)
+                            if _row.get("key") in _conf:
+                                st.session_state["live_flash"] = ("success", "Quota manuale salvata e confermata dalla rilettura Supabase (con timestamp e marcatura tardiva se dopo calcio d'inizio).")
+                                _reloaded, _rel_err = supabase_load()
+                                if _rel_err is None and _reloaded:
+                                    st.session_state.live_picks = _reloaded
+                            else:
+                                st.session_state["live_flash"] = ("error", "Quota manuale NON confermata in Supabase: " + " | ".join(_verr or ["verifica fallita"]) + " Non dichiararla salvata; controlla policy UPDATE RLS nella GUIDA.")
+                        else:
+                            st.session_state["live_flash"] = ("error", "Quota solo in sessione (persistenza non configurata): NON salvata. Esporta CSV come backup.")
                         break
-                st.success("Quota salvata nel registro test dal vivo (con timestamp e marcatura tardiva se dopo calcio d'inizio).")
         # v7.5: filtro valore dal vivo con de-vig (solo se inserisci quote reali complete)
         st.markdown("#### 🎯 Filtro valore dal vivo (de-vig) — solo se inserisci quote reali complete")
         st.caption("Per 1X2 inserisci le 3 quote; per Over/Under 2.5 inserisci la coppia. Probabilità implicita de-vig: normalizza 1/quota a somma 1. Edge valore = calibrata − implicita de-vig. EV = p × quota − 1. Mostra VALORE solo se edge ≥ 0.03 e calibrata ≥ 0.40. Default proposto edge ≥ 0.05 come ipotesi da validare, non ottimo dimostrato. Se il pick è combo, il valore è non verificabile (nessuna quota CSV).")
@@ -2810,7 +3026,7 @@ if analyzed:
 
 # ── TEST DAL VIVO v7.5 ──
 st.divider()
-st.markdown("### 🧪 Test dal vivo (forward test) — modello congelato, app v7.7")
+st.markdown("### 🧪 Test dal vivo (forward test) — modello congelato, app v7.7.1")
 st.caption("Obiettivo dichiarato: almeno 100 pick con quota inserita prima del calcio d'inizio prima di trarre conclusioni sul ROI. Modello, selezione mercati, soglie Precisa (0.045 / 0.090), calibrazione ed esclusione Under 1.5 restano congelati durante il test. Se in futuro cambierà il modello, dovrà partire una nuova coorte di test separata.")
 # Avviso persistenza
 if supabase_configured():
@@ -2818,41 +3034,95 @@ if supabase_configured():
     if st.session_state.get("live_load_error"):
         st.warning(f"Caricamento da Supabase fallito: {st.session_state.get('live_load_error')}. Uso sessione locale: esporta CSV come backup.")
 else:
-    st.error("⚠️ REGISTRO NON PERSISTENTE: persistenza non configurata — i dati andranno persi al riavvio / ricaricamento. Configura Supabase nei Secrets (vedi GUIDA v7.7 qui sotto) oppure esporta il CSV dopo ogni sessione e reimportalo all'avvio. L'app NON finge di salvare.")
+    st.error("⚠️ REGISTRO NON PERSISTENTE: persistenza non configurata — i dati andranno persi al riavvio / ricaricamento. Configura Supabase nei Secrets (vedi GUIDA v7.7.1 qui sotto) oppure esporta il CSV dopo ogni sessione e reimportalo all'avvio. L'app NON finge di salvare.")
 # Risoluzione automatica dai risultati API
 if st.button("🔄 Risolvi pick conclusi dai risultati API", key="resolve_live"):
+    _before_res = {r.get("key"): r.get("result") for r in st.session_state.live_picks}
     _n = live_resolve_from_results(st.session_state.live_picks, results)
-    if supabase_configured() and _n:
-        supabase_upsert_many(st.session_state.live_picks)
-    st.success(f"Risolti ora: {_n}. I pick risolti restano nel registro e non vengono riscritti.")
+    _changed_res = [r for r in st.session_state.live_picks if _before_res.get(r.get("key")) != r.get("result")]
+    if supabase_configured() and _changed_res:
+        _conf, _verr = persist_records_verified(_changed_res, ["result", "score", "resolved_at"])
+        if len(_conf) == len(_changed_res):
+            st.session_state["live_flash"] = ("success", f"Risolti ora: {_n}, confermati dalla rilettura Supabase. I pick risolti restano nel registro e non vengono riscritti.")
+            _reloaded, _rel_err = supabase_load()
+            if _rel_err is None and _reloaded:
+                st.session_state.live_picks = _reloaded
+        else:
+            st.session_state["live_flash"] = ("error", f"Risoluzione NON confermata in Supabase per {len(_changed_res) - len(_conf)} pick: " + " | ".join(_verr or ["verifica fallita"]))
+    else:
+        st.session_state["live_flash"] = ("success", f"Risolti ora: {_n}.")
     st.rerun()
 # --- v7.7 Quote automatiche The Odds API (solo su pulsante esplicito) ---
+_flash = st.session_state.pop("live_flash", None)
+if _flash:
+    _fk, _fm = _flash
+    (st.success if _fk == "success" else st.error)(_fm)
 st.markdown("#### 🤖 Quote automatiche da The Odds API")
-st.caption(f"Riferimento fisso dichiarato prima: bookmaker in priorità {', '.join(ODDS_BOOKMAKER_PRIORITY)} (primo che offre il mercato, mai la quota migliore tra tutti). Regioni {ODDS_REGIONS}, quote decimali, Serie A ({ODDS_SPORT_KEY}). Nessuna chiamata automatica al caricamento: solo con i pulsanti qui sotto. Limite sicurezza: massimo {ODDS_MAX_EVENT_CALLS_PER_CLICK} chiamate per-evento per clic. Le combo restano da inserire a mano. Le quote automatiche servono a misurare il modello, non garantiscono valore né profitti.")
+st.caption(f"Riferimento fisso dichiarato prima: bookmaker in priorità {', '.join(ODDS_BOOKMAKER_PRIORITY)} (primo che offre il mercato, mai la quota migliore tra tutti). Regioni {ODDS_REGIONS}, quote decimali, Serie A ({ODDS_SPORT_KEY}). Nessuna chiamata automatica al caricamento: solo con i pulsanti qui sotto. Limite sicurezza: massimo {ODDS_MAX_EVENT_CALLS_PER_CLICK} chiamate per-evento per clic. Le combo restano da inserire a mano. Le quote automatiche servono a misurare il modello, non garantiscono valore né profitti. Da v7.7.1: controllo scrivibilita Supabase prima delle chiamate API e compilati dichiarati solo dopo rilettura di verifica da Supabase.")
 _odds_key_present = bool(odds_api_key())
 if _odds_key_present:
     st.success("Quote automatiche configurate: ODDS_API_KEY presente nei Secrets (chiave non mostrata).")
 else:
     st.info("Quote automatiche non configurate: aggiungi ODDS_API_KEY nei Secrets di Streamlit Cloud per attivarle. L'inserimento manuale resta disponibile.")
+def _auto_odds_candidate_sample(_mode):
+    import datetime as _dtc
+    _nowc = _dtc.datetime.now(_dtc.timezone.utc)
+    for _r in st.session_state.live_picks:
+        if _r.get("result") != "In attesa" or "Serie A" not in str(_r.get("league") or ""):
+            continue
+        if _odds_is_combo(_r) or _odds_needed_api_market(_r.get("market_key")) is None:
+            continue
+        _kick = _parse_iso(_r.get("match_datetime"))
+        if _kick is None:
+            continue
+        if _mode == "real" and not _r.get("odds_real") and _kick > _nowc:
+            return _r
+        if _mode == "closing" and not _r.get("closing_odds") and _nowc < _kick <= _nowc + _dtc.timedelta(hours=ODDS_CLOSING_WINDOW_HOURS):
+            return _r
+    return None
+
 def _run_auto_odds(_mode):
+    # v7.7.1: controlli PRIMA di consumare crediti API.
     if supabase_configured():
         _cols_ready = supabase_auto_columns_ready()
         if _cols_ready is False:
-            st.error("Colonne provenienza v7.7 mancanti in Supabase: nessuna chiamata API fatta e nessuna quota scritta, per non perdere fonte/bookmaker/timestamp. Esegui una volta questo SQL in Supabase (SQL Editor), poi riprova:")
-            st.code(AUTO_ODDS_SQL, language="sql")
-            return
+            st.session_state["odds_last_report"] = {"mode": _mode, "filled": [], "filled_unconfirmed": [], "unmatched": [], "combo_manual": [], "skipped": [], "credits": {}, "calls": 0,
+                "errors": ["Colonne provenienza mancanti in Supabase: nessuna chiamata API fatta, nessun credito consumato, nessuna quota scritta. Esegui lo SQL colonne nella GUIDA, poi riprova."], "show_columns_sql": True}
+            st.rerun(); return
+        _sample = _auto_odds_candidate_sample(_mode)
+        if _sample is not None:
+            _wok, _werr = supabase_writable_preflight(_sample, mode=_mode)
+            if not _wok:
+                st.session_state["odds_last_report"] = {"mode": _mode, "filled": [], "filled_unconfirmed": [], "unmatched": [], "combo_manual": [], "skipped": [], "credits": {}, "calls": 0,
+                    "errors": [f"Scrittura Supabase non possibile ({_werr}): nessuna chiamata API fatta, nessun credito consumato. Probabile policy UPDATE RLS mancante per anon: esegui lo SQL policy qui sotto in Supabase, poi riprova."], "show_rls_sql": True}
+                st.rerun(); return
     _rep = update_auto_odds(st.session_state.live_picks, mode=_mode)
-    st.session_state["odds_last_report"] = _rep
+    _rep["filled_unconfirmed"] = []
     if _rep["changed"] and supabase_configured():
-        _save_errors = []
-        for _r in _rep["changed"]:
-            _ok, _err = supabase_upsert_detailed(_r)
-            if _err:
-                _save_errors.append(_err)
+        _fields = REAL_ODDS_FIELDS if _mode == "real" else CLOSING_ODDS_FIELDS
+        _confirmed, _save_errors = persist_records_verified(_rep["changed"], _fields)
+        # "compilati" = solo righe confermate dalla rilettura Supabase.
+        _filled_by_key = {}
+        for (_lab, _det), _r in zip(_rep["filled"], _rep["changed"]):
+            _filled_by_key[_r.get("key")] = (_lab, _det)
+        _rep["filled"] = [_filled_by_key[k] for k in _filled_by_key if k in _confirmed]
+        _rep["filled_unconfirmed"] = [_filled_by_key[k] for k in _filled_by_key if k not in _confirmed]
         if _save_errors:
-            st.warning("Salvataggio Supabase: " + " | ".join(sorted(set(_save_errors))))
-            if any("colonne v7.7" in e for e in _save_errors):
-                st.code(AUTO_ODDS_SQL, language="sql")
+            _rep["errors"] = list(_rep.get("errors") or []) + [
+                "Salvataggio Supabase NON confermato per alcune quote: " + " | ".join(sorted(set(_save_errors))),
+                f"Crediti The Odds API consumati in questo clic: chiamate {_rep.get('calls', 0)}, rimasti {(_rep.get('credits') or {}).get('remaining', 'n/d')}, usati {(_rep.get('credits') or {}).get('used', 'n/d')}. Le quote non confermate NON sono dichiarate salvate.",
+            ]
+            _rep["show_rls_sql"] = True
+        # Registro e dashboard riletti da Supabase dopo la scrittura.
+        _reloaded, _rel_err = supabase_load()
+        if _rel_err is None and _reloaded:
+            st.session_state.live_picks = _reloaded
+        elif _rel_err:
+            _rep["errors"] = list(_rep.get("errors") or []) + [f"Rilettura registro da Supabase fallita: {_rel_err}"]
+    elif _rep["changed"] and not supabase_configured():
+        _rep["filled_unconfirmed"] = list(_rep["filled"]); _rep["filled"] = []
+        _rep["errors"] = list(_rep.get("errors") or []) + ["Persistenza non configurata: quote solo in sessione, NON salvate. Esporta CSV come backup."]
+    st.session_state["odds_last_report"] = _rep
     st.rerun()
 _cOA, _cOB = st.columns(2)
 with _cOA:
@@ -2868,9 +3138,11 @@ if _rep_last:
     _mode_lab = "quote reali" if _rep_last.get("mode") == "real" else "quote di chiusura"
     _cred = _rep_last.get("credits") or {}
     _cred_txt = f" Crediti The Odds API: rimasti {_cred.get('remaining','n/d')}, usati {_cred.get('used','n/d')}." if _cred else " Crediti: header non presenti nella risposta (o nessuna chiamata necessaria)."
-    st.info(f"Ultimo aggiornamento {_mode_lab}: compilati {len(_rep_last.get('filled',[]))}, non abbinati {len(_rep_last.get('unmatched',[]))}, combo manuali {len(_rep_last.get('combo_manual',[]))}, saltati {len(_rep_last.get('skipped',[]))}, chiamate API {_rep_last.get('calls',0)}.{_cred_txt}")
+    st.info(f"Ultimo aggiornamento {_mode_lab}: compilati e confermati da rilettura Supabase {len(_rep_last.get('filled',[]))}, non confermati {len(_rep_last.get('filled_unconfirmed',[]))}, non abbinati {len(_rep_last.get('unmatched',[]))}, combo manuali {len(_rep_last.get('combo_manual',[]))}, saltati {len(_rep_last.get('skipped',[]))}, chiamate API {_rep_last.get('calls',0)}.{_cred_txt}")
     for _lab, _det in _rep_last.get("filled", []):
-        st.caption(f"✅ {_lab}: {_det}")
+        st.caption(f"✅ Confermato in Supabase — {_lab}: {_det}")
+    for _lab, _det in _rep_last.get("filled_unconfirmed", []):
+        st.caption(f"❌ NON confermato in Supabase — {_lab}: {_det}. Non dichiararlo salvato.")
     for _lab, _why in _rep_last.get("unmatched", []):
         st.caption(f"⚠️ Non abbinato — {_lab}: {_why}. Campo lasciato vuoto.")
     for _lab, _why in _rep_last.get("combo_manual", []):
@@ -2879,6 +3151,11 @@ if _rep_last:
         st.caption(f"⏭️ Saltato — {_lab}: {_why}.")
     for _e in _rep_last.get("errors", []):
         st.error(_e)
+    if _rep_last.get("show_columns_sql"):
+        st.code(AUTO_ODDS_SQL, language="sql")
+    if _rep_last.get("show_rls_sql"):
+        st.caption("SQL policy da eseguire una volta in Supabase (SQL Editor), poi riprova:")
+        st.code(SUPABASE_RLS_SQL, language="sql")
 # Combo senza quota sempre visibili
 _combo_pending = [r for r in st.session_state.live_picks if r.get("result") == "In attesa" and _odds_is_combo(r) and not r.get("odds_real")]
 if _combo_pending:
@@ -2948,10 +3225,17 @@ if _valid_live:
           _rec_live["played"] = (True if _played == "Sì" else (False if _played == "No" else None))
           _rec_live["played_reason"] = _reason or ""
           if supabase_configured():
-              _ok = supabase_upsert(_rec_live)
-              st.success(f"Salvato {'su Supabase' if _ok else 'solo in sessione (Supabase non ha confermato)'}: quota {_qr:.2f}, tardiva={'SÌ' if _rec_live.get('odds_late') else 'NO'}, edge mercato {(_rec_live.get('edge_market') or 0)*100:+.1f} pt, EV {(_rec_live.get('ev') or 0)*100:+.1f}%, supera margine={'SÌ' if _rec_live.get('beats_margin') else 'NO'}. Implicita {'de-vig' if _rec_live.get('implied_devig') else '1/quota (include aggio)'}: {(_rec_live.get('implied_prob') or 0)*100:.1f}%.")
+              _mfields = REAL_ODDS_FIELDS + CLOSING_ODDS_FIELDS + ["played", "played_reason", "odds_history"]
+              _conf, _verr = persist_records_verified([_rec_live], _mfields, verify_fields=[f for f in _mfields if f != "odds_history"])
+              if _rec_live.get("key") in _conf:
+                  st.session_state["live_flash"] = ("success", f"Salvato e confermato dalla rilettura Supabase: quota {_qr:.2f}, tardiva={'SÌ' if _rec_live.get('odds_late') else 'NO'}, edge mercato {(_rec_live.get('edge_market') or 0)*100:+.1f} pt, EV {(_rec_live.get('ev') or 0)*100:+.1f}%, supera margine={'SÌ' if _rec_live.get('beats_margin') else 'NO'}. Implicita {'de-vig' if _rec_live.get('implied_devig') else '1/quota (include aggio)'}: {(_rec_live.get('implied_prob') or 0)*100:.1f}%.")
+                  _reloaded, _rel_err = supabase_load()
+                  if _rel_err is None and _reloaded:
+                      st.session_state.live_picks = _reloaded
+              else:
+                  st.session_state["live_flash"] = ("error", "Salvataggio NON confermato in Supabase: " + " | ".join(_verr or ["verifica fallita"]) + " Non dichiararlo salvato; controlla policy UPDATE RLS nella GUIDA.")
           else:
-              st.success(f"Salvato solo in sessione (persistenza non configurata): quota {_qr:.2f}, tardiva={'SÌ' if _rec_live.get('odds_late') else 'NO'}. Esporta CSV come backup.")
+              st.session_state["live_flash"] = ("error", f"Solo in sessione (persistenza non configurata): quota {_qr:.2f}, NON salvata. Esporta CSV come backup.")
           st.rerun()
     # Correzione manuale risultato
     st.markdown("##### ✏️ Correzione manuale risultato (marcata come tale)")
@@ -2971,8 +3255,16 @@ if _valid_live:
             import datetime as _dt4
             _rec_live["resolved_at"] = _dt4.datetime.now(_dt4.timezone.utc).isoformat()
             if supabase_configured():
-                supabase_upsert(_rec_live)
-            st.success("Correzione manuale salvata e marcata come tale.")
+                _conf, _verr = persist_records_verified([_rec_live], ["result", "score", "manual_correction", "manual_note", "resolved_at"])
+                if _rec_live.get("key") in _conf:
+                    st.session_state["live_flash"] = ("success", "Correzione manuale salvata, marcata come tale e confermata dalla rilettura Supabase.")
+                    _reloaded, _rel_err = supabase_load()
+                    if _rel_err is None and _reloaded:
+                        st.session_state.live_picks = _reloaded
+                else:
+                    st.session_state["live_flash"] = ("error", "Correzione manuale NON confermata in Supabase: " + " | ".join(_verr or ["verifica fallita"]))
+            else:
+                st.session_state["live_flash"] = ("error", "Correzione solo in sessione (persistenza non configurata): NON salvata.")
             st.rerun()
 else:
     st.info("Ancora nessun pick Precisa valido registrato. I pick mostrati nelle card sopra verranno registrati automaticamente (solo con Precisa ON e solo per partite non ancora iniziate).")
@@ -3032,7 +3324,7 @@ if st.session_state.live_picks:
     st.caption("Quote tardive (odds_late = True) sono escluse dall'analisi principale ma restano visibili qui. Per le combo, implied_prob = 1/quota (include aggio) se non hai inserito quote complete; con quote complete è de-vig.")
     # Export / Import CSV completo
     _csv_live = _pd4.DataFrame(st.session_state.live_picks).to_csv(index=False).encode("utf-8")
-    st.download_button("⬇️ Esporta registro test dal vivo (CSV completo)", _csv_live, "donny_live_test_v7.7.csv", "text/csv", use_container_width=True)
+    st.download_button("⬇️ Esporta registro test dal vivo (CSV completo)", _csv_live, "donny_live_test_v7.7.1.csv", "text/csv", use_container_width=True)
     _up_live = st.file_uploader("Importa registro test dal vivo (CSV completo)", type=["csv"], key="upload_live")
     if _up_live is not None:
         try:
@@ -3084,9 +3376,10 @@ else:
     st.info("Ancora nessun pick nel test dal vivo.")
 
 
-with st.expander("📖 GUIDA v7.7 — TEST DAL VIVO, persistenza Supabase, come leggere i numeri"):
+with st.expander("📖 GUIDA v7.7.1 — TEST DAL VIVO, persistenza Supabase, come leggere i numeri"):
     st.markdown(
-        "**Cosa è cambiato (v6.2 → v7.7)**\n"
+        "**Cosa è cambiato (v6.2 → v7.7.1)**\n"
+        "- **v7.7.1 (fix persistenza quote, modello invariato)**: scrittura quote con PATCH solo campi quota e verifica dopo scrittura (rilettura da Supabase: compilati dichiarati solo se confermati); controllo scrivibilita Supabase prima delle chiamate The Odds API (niente crediti consumati a vuoto); auto-registrazione insert-only (una riga esistente non viene mai riscritta/azzerata al caricamento); fallback bookmaker per esito pinnacle → bet365 → betfair_ex_eu con elenco provati se nessuno offre l'esito. Se la policy UPDATE RLS manca, l'app lo dice e mostra lo SQL policy qui sotto invece di dichiarare successo.\n"
         "- **v7.7 (quote automatiche, modello invariato)**: pulsante Aggiorna quote automatiche da The Odds API (Serie A, regioni eu, bookmaker priorità pinnacle → bet365 → betfair_ex_eu, mai quota migliore) e pulsante separato Registra quote di chiusura (solo entro 6 ore dal calcio d'inizio). Compila solo campi vuoti, mai dopo il fischio per le quote reali, combo sempre a mano. Senza ODDS_API_KEY tutto come v7.6. Test partito il 24/12/2026: record esistenti non azzerati né duplicati.\n"
         "- **v7.6 (correzioni, modello invariato)**: niente partite già giocate tra le partite in programma né nel registro valido (pick registrati dopo il calcio d'inizio marcati Escluso — partita già giocata, fuori da ROI/CLV/conteggio 100); quota reale vuota di default con salvataggio bloccato se vuota o ≤ 1,00; dashboard con breakdown per gruppo, % che batte la chiusura con denominatore e niente None% a campione vuoto; guida Supabase completa qui sotto e supporto chiavi sb_publishable_. Test partito il 24/12/2026 con v7.5: i record esistenti non vengono azzerati né duplicati (stessa tabella, stessa chiave, stessi secrets).\n"
         "- **Backtest con soldi**: se carichi quote reali da football-data.co.uk (CSV gratuiti, senza chiave), il backtest calcola profitto, ROI%, drawdown massimo e curva del capitale a puntata fissa (default 10 €, modificabile). ROI solo dove la quota esiste (1X2 e Over/Under 2.5). Altri mercati: n/d, non inventato.\n"
@@ -3103,7 +3396,7 @@ with st.expander("📖 GUIDA v7.7 — TEST DAL VIVO, persistenza Supabase, come 
         "- **CLV**: non disponibile con football-data.co.uk (serve quota apertura + chiusura Pinnacle). Non mostriamo un CLV finto.\n"
         "\n**Passi per caricare e verificare**\n"
         "1. Scarica lo zip, sostituisci SOLO app.py (e GUIDA se presente) su GitHub in albertodeploy32/donny. Non caricare picks_log.csv: non è nello zip apposta.\n"
-        "2. Su Streamlit Cloud: Manage app → Reboot. Verifica in alto: deve dire v7.7.\n"
+        "2. Su Streamlit Cloud: Manage app → Reboot. Verifica in alto: deve dire v7.7.1.\n"
         "3. In sidebar: Carica quote reali → Esegui backtest 120 → Calibra per mercato → guarda Hit% vs Prob% e ROI.\n"
         "4. Prova Taratura soglie e Confronto esperimenti, ma non applicare nulla senza guardare il test out-of-sample.\n"
         "5. Controlla Storico pick: i pick di oggi devono esserci una sola volta anche se ricarichi.\n"
@@ -3111,7 +3404,7 @@ with st.expander("📖 GUIDA v7.7 — TEST DAL VIVO, persistenza Supabase, come 
         "In questa chat non ho connessione a football-data.org né a football-data.co.uk, quindi NON ho potuto eseguire il backtest lungo con dati reali qui. Non ho inventato numeri. I numeri prima/dopo veri li vedi tu nell'app dopo aver caricato la v7.5, sullo stesso periodo: confronta Log-loss, 1X2%, Pick, Hit% vs Prob% e ROI tra v6.2 (senza calibrazione, senza quote) e v7.5 (con calibrazione + quote). Se la calibrazione non migliora Hit% vs Prob% sul test separato, disattivala (basta non premere Calibra). Se Riposo/Forma peggiorano, lasciali OFF."
     )
 
-    st.markdown("**Persistenza Supabase — configurazione completa (allineata a GUIDA_v7.7.md e supabase_live_picks.sql)**")
+    st.markdown("**Persistenza Supabase — configurazione completa (allineata a GUIDA_v7.7.1.md e supabase_live_picks.sql)**")
     st.markdown(
         "- **Secrets Streamlit Cloud** (Manage app → Settings → Secrets), nomi esatti: `SUPABASE_URL` e `SUPABASE_KEY`. Esempio:\n"
         "`SUPABASE_URL = \"https://TUO-PROGETTO.supabase.co\"`\n"
@@ -3147,8 +3440,12 @@ with st.expander("📖 GUIDA v7.7 — TEST DAL VIVO, persistenza Supabase, come 
         "alter table public.live_picks enable row level security;\n"
         "drop policy if exists \"anon read live_picks\" on public.live_picks;\n"
         "drop policy if exists \"anon write live_picks\" on public.live_picks;\n"
-        "create policy \"anon read live_picks\" on public.live_picks for select using (true);\n"
-        "create policy \"anon write live_picks\" on public.live_picks for all using (true) with check (true);",
+        "drop policy if exists \"live_picks select anon authenticated\" on public.live_picks;\n"
+        "drop policy if exists \"live_picks insert anon authenticated\" on public.live_picks;\n"
+        "drop policy if exists \"live_picks update anon authenticated\" on public.live_picks;\n"
+        "create policy \"live_picks select anon authenticated\" on public.live_picks for select to anon, authenticated using (true);\n"
+        "create policy \"live_picks insert anon authenticated\" on public.live_picks for insert to anon, authenticated with check (true);\n"
+        "create policy \"live_picks update anon authenticated\" on public.live_picks for update to anon, authenticated using (true) with check (true);",
         language="sql",
     )
 
@@ -3163,5 +3460,13 @@ with st.expander("📖 GUIDA v7.7 — TEST DAL VIVO, persistenza Supabase, come 
         "- **Una tantum in Supabase**: esegui lo SQL qui sotto (colonne provenienza, idempotente) in SQL Editor. Se mancano, l'app lo dice, mostra lo SQL e non fa chiamate API per non perdere la provenienza."
     )
     st.code(AUTO_ODDS_SQL, language="sql")
+    st.markdown("**Policy RLS Supabase (v7.7.1) — select/insert/update per anon**")
+    st.markdown(
+        "- Le quote si scrivono con UPDATE (PATCH) sulla riga esistente: serve una policy **update** per il ruolo `anon` (chiave anon public), oltre a select e insert. Senza, Supabase puo rispondere senza aggiornare la riga: da v7.7.1 l'app lo rileva con la rilettura di verifica e mostra errore, mai successo falso.\n"
+        "- **Regola verifica dopo scrittura**: dopo quote automatiche, chiusura automatica e salvataggio manuale, l'app rilegge la riga da Supabase e dichiara salvato/compilato solo cio che la rilettura conferma (quota, bookmaker, fonte). Registro e dashboard vengono riletti da Supabase dopo ogni scrittura.\n"
+        "- Prima delle chiamate The Odds API l'app controlla colonne e scrivibilita (PATCH no-op di prova): se Supabase non e scrivibile si ferma, nessun credito consumato.\n"
+        "- Esegui una volta in Supabase SQL Editor lo SQL qui sotto (idempotente, non cancella dati), poi riprova Aggiorna quote automatiche."
+    )
+    st.code(SUPABASE_RLS_SQL, language="sql")
 
-st.html('<div class="disclaimer">MODELLO STATISTICO. NESSUNA GARANZIA DI VINCITA. Donny è uno strumento di analisi, non un consiglio di gioco.<br>V7.7 · Dixon-Coles · Rating casa/trasferta separati · KL pick</div>')
+st.html('<div class="disclaimer">MODELLO STATISTICO. NESSUNA GARANZIA DI VINCITA. Donny è uno strumento di analisi, non un consiglio di gioco.<br>V7.7.1 · Dixon-Coles · Rating casa/trasferta separati · KL pick</div>')
