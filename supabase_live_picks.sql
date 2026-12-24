@@ -44,6 +44,10 @@ create table if not exists public.live_picks (
 );
 create index if not exists live_picks_match_datetime_idx on public.live_picks (match_datetime);
 create index if not exists live_picks_market_group_idx on public.live_picks (market_group);
+-- v7.6: grant API (nei progetti nuovi le tabelle non sono esposte all'API di default).
+-- Rieseguire questo SQL e' sicuro: non cancella i dati esistenti.
+grant usage on schema public to anon, authenticated;
+grant select, insert, update, delete on table public.live_picks to anon, authenticated;
 alter table public.live_picks enable row level security;
 drop policy if exists "anon read live_picks" on public.live_picks;
 drop policy if exists "anon write live_picks" on public.live_picks;
