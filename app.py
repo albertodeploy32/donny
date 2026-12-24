@@ -1241,7 +1241,7 @@ try:
 except Exception:
     pass
 
-st.set_page_config(page_title="Donny v7.7.1", page_icon="⚽", layout="wide", initial_sidebar_state="expanded")
+st.set_page_config(page_title="Donny v7.8", page_icon="⚽", layout="wide", initial_sidebar_state="expanded")
 
 API = "https://api.football-data.org/v4"
 TZ = ZoneInfo("Europe/Rome")
@@ -1407,7 +1407,7 @@ def load_league(code, key):
 
 
 # ── v7.5 TEST DAL VIVO (forward test) — MODELLO CONGELATO, solo registrazione ──
-LIVE_TEST_VERSION = "v7.7.1"
+LIVE_TEST_VERSION = "v7.8"
 LIVE_STAKE = 10.0
 LIVE_FIELDS = ["key","match_id","match_datetime","league","home","away","market_key","market_label","market_group","prob_raw","prob_cal","edge_kl","fair_odds","fair_odds_margin","generated_at","app_version","settings","played","played_reason","bookmaker","odds_real","odds_inserted_at","odds_late","odds_history","closing_odds","closing_inserted_at","closing_late","full_odds_1","full_odds_X","full_odds_2","full_odds_O25","full_odds_U25","implied_prob","implied_devig","edge_market","ev","beats_margin","result","score","resolved_at","manual_correction","manual_note","odds_source","odds_bookmaker","odds_fetched_at","closing_source","closing_bookmaker","closing_fetched_at"]
 
@@ -1904,10 +1904,35 @@ def live_compute_odds_fields(rec, bookmaker, odds_real, closing_odds, full, now_
 
 # ── v7.7 QUOTE AUTOMATICHE THE ODDS API (solo lettura quote, modello congelato) ──
 ODDS_API_BASE = "https://api.the-odds-api.com/v4"
-ODDS_SPORT_KEY = "soccer_italy_serie_a"
+# v7.8: mappatura dichiarata campionato Donny -> sport key The Odds API.
+ODDS_SPORT_KEYS = {
+    "Serie A": "soccer_italy_serie_a",
+    "Premier League": "soccer_epl",
+    "La Liga": "soccer_spain_la_liga",
+    "Bundesliga": "soccer_germany_bundesliga",
+    "Ligue 1": "soccer_france_ligue_one",
+}
+ODDS_SPORT_KEY = ODDS_SPORT_KEYS["Serie A"]  # compat: non usare per nuovi campionati
+
+def odds_sport_key_for_league(league):
+    """Sport key per il campionato del record, o None se non mappato (mai indovinare)."""
+    s = str(league or "").strip()
+    if s in ODDS_SPORT_KEYS:
+        return ODDS_SPORT_KEYS[s]
+    for name, key in ODDS_SPORT_KEYS.items():
+        if name.lower() in s.lower():
+            return key
+    return None
+
+def odds_league_name(league):
+    s = str(league or "").strip()
+    for name in ODDS_SPORT_KEYS:
+        if name.lower() in s.lower():
+            return name
+    return s or "campionato non indicato"
 ODDS_REGIONS = "eu"
 ODDS_BOOKMAKER_PRIORITY = ["pinnacle", "bet365", "betfair_ex_eu"]
-ODDS_MAX_EVENT_CALLS_PER_CLICK = 10
+ODDS_MAX_EVENT_CALLS_PER_CLICK = 30  # v7.8: tetto globale per clic su 5 campionati
 ODDS_CLOSING_WINDOW_HOURS = 6
 _ODDS_TEAM_ALIASES = {
     "inter milan": "inter", "internazionale": "inter", "inter": "inter",
@@ -1923,6 +1948,87 @@ _ODDS_TEAM_ALIASES = {
     "monza": "monza", "ac monza": "monza", "venezia": "venezia", "venezia fc": "venezia",
     "frosinone": "frosinone", "salernitana": "salernitana",
     "sampdoria": "sampdoria", "spezia": "spezia",
+    # Premier League (nomi Donny football-data.org <-> The Odds API)
+    "arsenal": "arsenal", "aston villa": "aston villa", "afc bournemouth": "bournemouth", "bournemouth": "bournemouth",
+    "brentford": "brentford", "brighton hove": "brighton", "brighton and hove albion": "brighton",
+    "brighton hove albion": "brighton", "brighton": "brighton", "burnley": "burnley", "chelsea": "chelsea",
+    "crystal palace": "crystal palace", "everton": "everton", "fulham": "fulham",
+    "leeds united": "leeds", "leeds": "leeds", "liverpool": "liverpool",
+    "manchester city": "man city", "man city": "man city",
+    "manchester united": "man united", "man united": "man united", "man utd": "man united",
+    "newcastle united": "newcastle", "newcastle": "newcastle",
+    "nottingham forest": "nottingham", "nottm forest": "nottingham", "nottingham": "nottingham",
+    "sunderland": "sunderland", "tottenham hotspur": "tottenham", "tottenham": "tottenham",
+    "west ham united": "west ham", "west ham": "west ham",
+    "wolverhampton wanderers": "wolves", "wolverhampton": "wolves", "wolves": "wolves",
+    "leicester city": "leicester", "leicester": "leicester", "ipswich town": "ipswich", "ipswich": "ipswich",
+    "southampton": "southampton",
+    # La Liga
+    "deportivo alaves": "alaves", "alaves": "alaves",
+    "athletic club": "athletic bilbao", "athletic bilbao": "athletic bilbao",
+    "atletico de madrid": "atletico madrid", "atletico madrid": "atletico madrid",
+    "fc barcelona": "barcelona", "barcelona": "barcelona",
+    "rc celta de vigo": "celta", "celta vigo": "celta", "celta": "celta",
+    "elche cf": "elche", "elche": "elche",
+    "rcd espanyol": "espanyol", "espanyol": "espanyol", "espanol": "espanyol",
+    "getafe cf": "getafe", "getafe": "getafe", "girona fc": "girona", "girona": "girona",
+    "levante ud": "levante", "levante": "levante",
+    "rcd mallorca": "mallorca", "mallorca": "mallorca",
+    "ca osasuna": "osasuna", "osasuna": "osasuna",
+    "real oviedo": "oviedo", "oviedo": "oviedo",
+    "rayo vallecano": "rayo vallecano", "rayo": "rayo vallecano",
+    "real betis": "real betis", "betis": "real betis",
+    "real madrid": "real madrid", "real sociedad": "real sociedad",
+    "sevilla fc": "sevilla", "sevilla": "sevilla",
+    "valencia cf": "valencia", "valencia": "valencia",
+    "villarreal cf": "villarreal", "villarreal": "villarreal",
+    "ud las palmas": "las palmas", "las palmas": "las palmas",
+    "cd leganes": "leganes", "leganes": "leganes",
+    "real valladolid": "valladolid", "valladolid": "valladolid",
+    # Bundesliga
+    "fc augsburg": "augsburg", "augsburg": "augsburg",
+    "fc bayern munchen": "bayern", "bayern munich": "bayern", "bayern munchen": "bayern", "bayern": "bayern",
+    "borussia dortmund": "dortmund", "dortmund": "dortmund",
+    "eintracht frankfurt": "frankfurt", "frankfurt": "frankfurt",
+    "sc freiburg": "freiburg", "freiburg": "freiburg",
+    "hamburger sv": "hamburg", "hamburg": "hamburg",
+    "fc heidenheim": "heidenheim", "heidenheim": "heidenheim",
+    "tsg hoffenheim": "hoffenheim", "hoffenheim": "hoffenheim",
+    "fc koln": "koln", "koln": "koln", "cologne": "koln",
+    "rb leipzig": "leipzig", "leipzig": "leipzig",
+    "bayer leverkusen": "leverkusen", "bayer 04 leverkusen": "leverkusen", "leverkusen": "leverkusen",
+    "fsv mainz": "mainz", "mainz": "mainz",
+    "borussia m gladbach": "gladbach", "borussia monchengladbach": "gladbach",
+    "monchengladbach": "gladbach", "gladbach": "gladbach",
+    "fc st pauli": "st pauli", "st pauli": "st pauli",
+    "vfb stuttgart": "stuttgart", "stuttgart": "stuttgart",
+    "union berlin": "union berlin", "fc union berlin": "union berlin",
+    "werder bremen": "werder bremen", "sv werder bremen": "werder bremen",
+    "vfl wolfsburg": "wolfsburg", "wolfsburg": "wolfsburg",
+    "vfl bochum": "bochum", "bochum": "bochum",
+    "holstein kiel": "kiel", "kiel": "kiel",
+    # Ligue 1
+    "angers sco": "angers", "angers": "angers",
+    "aj auxerre": "auxerre", "auxerre": "auxerre",
+    "stade brestois": "brest", "brest": "brest",
+    "le havre ac": "le havre", "le havre": "le havre",
+    "rc lens": "lens", "lens": "lens",
+    "losc lille": "lille", "lille": "lille",
+    "fc lorient": "lorient", "lorient": "lorient",
+    "olympique lyon": "lyon", "olympique lyonnais": "lyon", "lyon": "lyon",
+    "olympique marseille": "marseille", "marseille": "marseille",
+    "fc metz": "metz", "metz": "metz",
+    "as monaco": "monaco", "monaco": "monaco",
+    "fc nantes": "nantes", "nantes": "nantes",
+    "ogc nice": "nice", "nice": "nice",
+    "paris fc": "paris fc",
+    "paris saint germain": "psg", "paris saint germain fc": "psg", "paris sg": "psg", "psg": "psg",
+    "stade rennais": "rennes", "rennes": "rennes",
+    "rc strasbourg alsace": "strasbourg", "strasbourg": "strasbourg",
+    "toulouse fc": "toulouse", "toulouse": "toulouse",
+    "stade de reims": "reims", "reims": "reims",
+    "montpellier hsc": "montpellier", "montpellier": "montpellier",
+    "as saint etienne": "saint etienne", "saint etienne": "saint etienne",
 }
 
 def odds_api_key():
@@ -1939,7 +2045,15 @@ def _odds_canonical(name):
     if n in _ODDS_TEAM_ALIASES:
         return _ODDS_TEAM_ALIASES[n]
     raw = _normalize_name(name)
-    return _ODDS_TEAM_ALIASES.get(raw, n)
+    if raw in _ODDS_TEAM_ALIASES:
+        return _ODDS_TEAM_ALIASES[raw]
+    # Varianti senza numeri/sigle: "1 fc koln" -> "koln", "fsv mainz 05" -> "mainz"
+    for base in (raw, n):
+        toks = [x for x in base.split() if not x.isdigit() and x not in ("fc", "afc", "cf", "sc", "sv", "vfb", "vfl", "tsg", "fsv", "rc", "rcd", "ca", "ud", "cd", "aj", "as", "ogc", "losc", "sco", "hsc", "ac", "ss", "us", "ssc", "acf")]
+        for cand in (" ".join(toks), toks[-1] if toks else ""):
+            if cand in _ODDS_TEAM_ALIASES:
+                return _ODDS_TEAM_ALIASES[cand]
+    return n
 
 def _odds_is_combo(rec):
     k = str(rec.get("market_key") or "")
@@ -2158,9 +2272,15 @@ def apply_auto_closing(rec, price, bookmaker, fetched_iso):
     return True
 
 def update_auto_odds(recs, mode="real", now=None, api_key=None, fetcher=None):
-    """Aggiorna quote automatiche. mode='real' oppure 'closing' (finestra 6h prima del fischio).
+    """v7.8: quote automatiche per tutti i campionati mappati (ODDS_SPORT_KEYS).
+    mode='real' oppure 'closing' (finestra 6h prima del fischio).
     fetcher(path, params) iniettabile per test; default odds_api_get con chiave da secrets.
-    Non sovrascrive mai campi compilati, non scrive quote reali dopo il fischio, combo escluse.
+    Una chiamata bulk per campionato con pick da compilare (solo mercati h2h/totals
+    effettivamente necessari; se servono solo mercati aggiuntivi, elenco eventi),
+    chiamate per-evento solo dove servono alternate_totals/double_chance/btts,
+    tetto globale ODDS_MAX_EVENT_CALLS_PER_CLICK per clic.
+    Non chiama campionati senza pick vuoti da compilare. Non sovrascrive mai campi
+    compilati, non scrive quote reali dopo il fischio, combo escluse.
     Ritorna report dict con filled/unmatched/combo_manual/credits/calls/errors/changed."""
     import datetime as _dt
     now = now or _dt.datetime.now(_dt.timezone.utc)
@@ -2168,7 +2288,7 @@ def update_auto_odds(recs, mode="real", now=None, api_key=None, fetcher=None):
     report = {"mode": mode, "filled": [], "unmatched": [], "combo_manual": [], "skipped": [],
               "credits": {}, "calls": 0, "errors": [], "changed": []}
     def _label(r):
-        return f"{str(r.get('match_datetime',''))[:16]} · {r.get('home')} vs {r.get('away')} · {r.get('market_label')}"
+        return f"{str(r.get('match_datetime',''))[:16]} · {odds_league_name(r.get('league'))} · {r.get('home')} vs {r.get('away')} · {r.get('market_label')}"
     candidates = []
     for rec in recs or []:
         if rec.get("result") != "In attesa":
@@ -2185,11 +2305,11 @@ def update_auto_odds(recs, mode="real", now=None, api_key=None, fetcher=None):
                 continue
             if kick is None or not (now < kick <= now + _dt.timedelta(hours=ODDS_CLOSING_WINDOW_HOURS)):
                 continue
-        if "Serie A" not in str(rec.get("league") or ""):
-            report["unmatched"].append((_label(rec), "campionato non Serie A: v7.7 usa solo sport key soccer_italy_serie_a"))
-            continue
         if _odds_is_combo(rec) or _odds_needed_api_market(rec.get("market_key")) is None:
             report["combo_manual"].append((_label(rec), "combo: quota da inserire a mano (non stimata, non moltiplicata)"))
+            continue
+        if odds_sport_key_for_league(rec.get("league")) is None:
+            report["unmatched"].append((_label(rec), f"campionato senza mappatura sport key The Odds API ({rec.get('league')}): nessuna chiamata fatta per questo pick"))
             continue
         candidates.append(rec)
     if not candidates:
@@ -2201,81 +2321,89 @@ def update_auto_odds(recs, mode="real", now=None, api_key=None, fetcher=None):
             return report
         def fetcher(path, params):
             return odds_api_get(path, params, key)
-    candidates.sort(key=lambda r: str(r.get("match_datetime") or ""))
-    needed = {_odds_needed_api_market(r.get("market_key")) for r in candidates}
-    events = []
-    # Bulk solo se serve h2h/totals; altrimenti elenco eventi per gli eventId
-    if needed & {"h2h", "totals"}:
-        bulk_markets = ",".join(sorted(needed & {"h2h", "totals"}))
-        data, credits, err = fetcher(f"/sports/{ODDS_SPORT_KEY}/odds",
-            {"regions": ODDS_REGIONS, "markets": bulk_markets, "oddsFormat": "decimal", "dateFormat": "iso"})
-        report["calls"] += 1; report["credits"].update(credits or {})
-        if err:
-            report["errors"].append(err); return report
-        events = data or []
-    else:
-        data, credits, err = fetcher(f"/sports/{ODDS_SPORT_KEY}/events", {"dateFormat": "iso"})
-        report["calls"] += 1; report["credits"].update(credits or {})
-        if err:
-            report["errors"].append(err); return report
-        events = data or []
-    # Mercati aggiuntivi per-evento, solo dove servono, con limite di sicurezza
-    extra_needed = needed - {"h2h", "totals"}
-    event_by_id = {ev.get("id"): ev for ev in events if ev.get("id")}
-    if extra_needed:
-        # Quali eventi servono davvero
-        wanted = {}
-        for rec in candidates:
-            if _odds_needed_api_market(rec.get("market_key")) in extra_needed:
-                ev, _why = _odds_match_event(rec, events)
-                if ev is not None and ev.get("id"):
-                    wanted.setdefault(ev["id"], set()).add(_odds_needed_api_market(rec.get("market_key")))
-        for n_call, (event_id, mkts) in enumerate(sorted(wanted.items())):
-            if n_call >= ODDS_MAX_EVENT_CALLS_PER_CLICK:
-                break
-            data, credits, err = fetcher(f"/sports/{ODDS_SPORT_KEY}/events/{event_id}/odds",
-                {"regions": ODDS_REGIONS, "markets": ",".join(sorted(mkts)), "oddsFormat": "decimal", "dateFormat": "iso"})
+    candidates.sort(key=lambda r: (odds_league_name(r.get("league")), str(r.get("match_datetime") or "")))
+    by_league = {}
+    for rec in candidates:
+        by_league.setdefault(odds_league_name(rec.get("league")), []).append(rec)
+    event_calls_used = 0
+    # Ordine deterministico: quello dichiarato in ODDS_SPORT_KEYS
+    for league in [lg for lg in ODDS_SPORT_KEYS if lg in by_league]:
+        sport_key = ODDS_SPORT_KEYS[league]
+        league_candidates = by_league[league]
+        needed = {_odds_needed_api_market(r.get("market_key")) for r in league_candidates}
+        events = []
+        if needed & {"h2h", "totals"}:
+            bulk_markets = ",".join(sorted(needed & {"h2h", "totals"}))
+            data, credits, err = fetcher(f"/sports/{sport_key}/odds",
+                {"regions": ODDS_REGIONS, "markets": bulk_markets, "oddsFormat": "decimal", "dateFormat": "iso"})
             report["calls"] += 1; report["credits"].update(credits or {})
             if err:
-                report["errors"].append(err); continue
-            if data:
-                # Unisci bookmaker/mercati aggiuntivi nell'evento bulk
-                base = event_by_id.get(event_id)
-                if base is None:
-                    events.append(data); event_by_id[event_id] = data
-                else:
-                    by_bk = {b.get("key"): b for b in (base.get("bookmakers") or [])}
-                    for bk in data.get("bookmakers") or []:
-                        if bk.get("key") in by_bk:
-                            existing = {m.get("key") for m in (by_bk[bk["key"]].get("markets") or [])}
-                            for m in bk.get("markets") or []:
-                                if m.get("key") not in existing:
-                                    by_bk[bk["key"]].setdefault("markets", []).append(m)
-                        else:
-                            base.setdefault("bookmakers", []).append(bk); by_bk[bk.get("key")] = bk
-        if len(wanted) > ODDS_MAX_EVENT_CALLS_PER_CLICK:
-            report["errors"].append(f"Limite di sicurezza raggiunto: massimo {ODDS_MAX_EVENT_CALLS_PER_CLICK} chiamate per-evento per clic; alcuni mercati aggiuntivi non richiesti in questo clic.")
-    for rec in candidates:
-        ev, why = _odds_match_event(rec, events)
-        if ev is None:
-            report["unmatched"].append((_label(rec), why)); continue
-        price, bk_key, full, why = _odds_price_for_pick(rec, ev)
-        if price is None:
-            report["unmatched"].append((_label(rec), why)); continue
-        # Ricontrollo tempo al momento della scrittura
-        kick = _parse_iso(rec.get("match_datetime"))
-        if mode == "real":
-            if kick is None or now >= kick:
-                report["skipped"].append((_label(rec), "partita già iniziata: nessuna quota reale automatica dopo il calcio d'inizio")); continue
-            if apply_auto_odds(rec, price, bk_key, fetched_iso, full):
-                report["filled"].append((_label(rec), f"{price:.2f} @ {bk_key} (the-odds-api)"))
-                report["changed"].append(rec)
+                report["errors"].append(f"{league} ({sport_key}): {err}")
+                for rec in league_candidates:
+                    report["unmatched"].append((_label(rec), f"chiamata bulk {league} fallita: campo lasciato vuoto"))
+                continue
+            events = data or []
         else:
-            if kick is None or not (now < kick <= now + _dt.timedelta(hours=ODDS_CLOSING_WINDOW_HOURS)):
-                report["skipped"].append((_label(rec), f"fuori finestra chiusura dichiarata ({ODDS_CLOSING_WINDOW_HOURS} ore prima del calcio d'inizio)")); continue
-            if apply_auto_closing(rec, price, bk_key, fetched_iso):
-                report["filled"].append((_label(rec), f"chiusura {price:.2f} @ {bk_key} (the-odds-api)"))
-                report["changed"].append(rec)
+            data, credits, err = fetcher(f"/sports/{sport_key}/events", {"dateFormat": "iso"})
+            report["calls"] += 1; report["credits"].update(credits or {})
+            if err:
+                report["errors"].append(f"{league} ({sport_key}): {err}")
+                for rec in league_candidates:
+                    report["unmatched"].append((_label(rec), f"elenco eventi {league} fallito: campo lasciato vuoto"))
+                continue
+            events = data or []
+        extra_needed = needed - {"h2h", "totals"}
+        event_by_id = {ev.get("id"): ev for ev in events if ev.get("id")}
+        if extra_needed:
+            wanted = {}
+            for rec in league_candidates:
+                if _odds_needed_api_market(rec.get("market_key")) in extra_needed:
+                    ev, _why = _odds_match_event(rec, events)
+                    if ev is not None and ev.get("id"):
+                        wanted.setdefault(ev["id"], set()).add(_odds_needed_api_market(rec.get("market_key")))
+            for event_id, mkts in sorted(wanted.items(), key=lambda kv: str(kv[0])):
+                if event_calls_used >= ODDS_MAX_EVENT_CALLS_PER_CLICK:
+                    report["errors"].append(f"Limite di sicurezza raggiunto: massimo {ODDS_MAX_EVENT_CALLS_PER_CLICK} chiamate per-evento per clic; alcuni mercati aggiuntivi ({league}) non richiesti in questo clic, riprova con un altro clic.")
+                    break
+                data, credits, err = fetcher(f"/sports/{sport_key}/events/{event_id}/odds",
+                    {"regions": ODDS_REGIONS, "markets": ",".join(sorted(mkts)), "oddsFormat": "decimal", "dateFormat": "iso"})
+                report["calls"] += 1; event_calls_used += 1; report["credits"].update(credits or {})
+                if err:
+                    report["errors"].append(f"{league} ({sport_key}): {err}"); continue
+                if data:
+                    base = event_by_id.get(event_id)
+                    if base is None:
+                        events.append(data); event_by_id[event_id] = data
+                    else:
+                        by_bk = {b.get("key"): b for b in (base.get("bookmakers") or [])}
+                        for bk in data.get("bookmakers") or []:
+                            if bk.get("key") in by_bk:
+                                existing = {m.get("key") for m in (by_bk[bk["key"]].get("markets") or [])}
+                                for m in bk.get("markets") or []:
+                                    if m.get("key") not in existing:
+                                        by_bk[bk["key"]].setdefault("markets", []).append(m)
+                            else:
+                                base.setdefault("bookmakers", []).append(bk); by_bk[bk.get("key")] = bk
+        for rec in league_candidates:
+            ev, why = _odds_match_event(rec, events)
+            if ev is None:
+                report["unmatched"].append((_label(rec), why)); continue
+            price, bk_key, full, why = _odds_price_for_pick(rec, ev)
+            if price is None:
+                report["unmatched"].append((_label(rec), why)); continue
+            kick = _parse_iso(rec.get("match_datetime"))
+            if mode == "real":
+                if kick is None or now >= kick:
+                    report["skipped"].append((_label(rec), "partita già iniziata: nessuna quota reale automatica dopo il calcio d'inizio")); continue
+                if apply_auto_odds(rec, price, bk_key, fetched_iso, full):
+                    report["filled"].append((_label(rec), f"{price:.2f} @ {bk_key} (the-odds-api)"))
+                    report["changed"].append(rec)
+            else:
+                if kick is None or not (now < kick <= now + _dt.timedelta(hours=ODDS_CLOSING_WINDOW_HOURS)):
+                    report["skipped"].append((_label(rec), f"fuori finestra chiusura dichiarata ({ODDS_CLOSING_WINDOW_HOURS} ore prima del calcio d'inizio)")); continue
+                if apply_auto_closing(rec, price, bk_key, fetched_iso):
+                    report["filled"].append((_label(rec), f"chiusura {price:.2f} @ {bk_key} (the-odds-api)"))
+                    report["changed"].append(rec)
     return report
 
 def live_resolve_from_results(recs, results):
@@ -2373,12 +2501,23 @@ def live_dashboard_stats(recs):
         if len(rows_m) >= 5:
             s = _stats(rows_m)
             by_market_rows.append({"Mercato": lab, "Pick risolti": s["n"], "Hit %": _fmt_pct(s["hit_pct"]), "Prob. media calibrata %": _fmt_pct(s["prob_pct"]), "Profitto €": s["profit"], "ROI %": _fmt_pct(s["roi_pct"]), "CLV medio %": _fmt_pct(s["clv_mean_pct"]), "Batte chiusura": (f"{s.get('clv_beat_n',0)}/{s['clv_n']} ({_fmt_pct(s['clv_beat_pct'])})" if s["clv_n"] else "n/d (0 con chiusura)")})
+    # v7.8 breakdown per campionato: denominatori espliciti, tutti i campionati mappati + eventuali altri presenti.
+    by_league = {}
+    _league_names = list(ODDS_SPORT_KEYS) + sorted({odds_league_name(r.get("league")) for r in valid} - set(ODDS_SPORT_KEYS))
+    for lg in _league_names:
+        rows_lg_valid = [r for r in valid if odds_league_name(r.get("league")) == lg]
+        rows_lg = [r for r in resolved_in_time if odds_league_name(r.get("league")) == lg]
+        _sl = _stats(rows_lg)
+        _sl["n_registered_valid"] = len(rows_lg_valid)
+        _sl["n_with_odds_in_time"] = len([r for r in in_time if odds_league_name(r.get("league")) == lg])
+        _sl["n_resolved_total"] = len([r for r in rows_lg_valid if r.get("result") in ("Vinto", "Perso")])
+        by_league[lg] = _sl
     _n_auto = len([r for r in valid if r.get("odds_real") and r.get("odds_source") == "the-odds-api"])
     _n_manual = len([r for r in valid if r.get("odds_real") and r.get("odds_source") != "the-odds-api"])
     return {"main": _stats(resolved_in_time), "played_only": _stats(played_in_time), "n_odds_auto": _n_auto, "n_odds_manual": _n_manual,
             "n_registered": len(valid), "n_excluded": len(excluded), "excluded": excluded,
             "n_with_odds_in_time": len(in_time), "n_resolved": len([r for r in valid if r.get("result") in ("Vinto", "Perso")]),
-            "n_with_odds_total": len([r for r in valid if r.get("odds_real")]), "by_group": by_group, "by_market": by_market_rows}
+            "n_with_odds_total": len([r for r in valid if r.get("odds_real")]), "by_group": by_group, "by_league": by_league, "by_market": by_market_rows}
 
 
 # ── SIDEBAR ──
@@ -2406,7 +2545,7 @@ if "bt_last" not in st.session_state:
 
 with st.sidebar:
     st.markdown("### ⚽ Donny")
-    st.caption("v7.7.1 · Dixon-Coles · KL pick · Calibrazione per mercato · TEST DAL VIVO")
+    st.caption("v7.8 · Dixon-Coles · KL pick · Calibrazione per mercato · TEST DAL VIVO")
     league_name = st.selectbox("Campionato", list(LEAGUES))
     code = LEAGUES[league_name]
     only_picks = st.toggle("Mostra solo partite con pick", value=False)
@@ -2628,7 +2767,7 @@ avg_xg = (sum(r["lh"] + r["la"] for _, r in analyzed) / max(len(analyzed), 1)) i
 st.html(f"""
 <div class="hero">
   <div>
-    <h1>⚽ Donny <span style="color:#00e676">v7.7.1</span></h1>
+    <h1>⚽ Donny <span style="color:#00e676">v7.8</span></h1>
     <p>{meta['flag']} {html.escape(league_name)} · Rating casa/trasferta separati · Pick con divergenza KL · Probabilità calibrate · Boost 1 + Over 1.5</p>
   </div>
   <div class="hero-badge">✦ {n_picks} PICK · {n_strong} FORTI</div>
@@ -3026,7 +3165,7 @@ if analyzed:
 
 # ── TEST DAL VIVO v7.5 ──
 st.divider()
-st.markdown("### 🧪 Test dal vivo (forward test) — modello congelato, app v7.7.1")
+st.markdown("### 🧪 Test dal vivo (forward test) — modello congelato, app v7.8")
 st.caption("Obiettivo dichiarato: almeno 100 pick con quota inserita prima del calcio d'inizio prima di trarre conclusioni sul ROI. Modello, selezione mercati, soglie Precisa (0.045 / 0.090), calibrazione ed esclusione Under 1.5 restano congelati durante il test. Se in futuro cambierà il modello, dovrà partire una nuova coorte di test separata.")
 # Avviso persistenza
 if supabase_configured():
@@ -3034,7 +3173,7 @@ if supabase_configured():
     if st.session_state.get("live_load_error"):
         st.warning(f"Caricamento da Supabase fallito: {st.session_state.get('live_load_error')}. Uso sessione locale: esporta CSV come backup.")
 else:
-    st.error("⚠️ REGISTRO NON PERSISTENTE: persistenza non configurata — i dati andranno persi al riavvio / ricaricamento. Configura Supabase nei Secrets (vedi GUIDA v7.7.1 qui sotto) oppure esporta il CSV dopo ogni sessione e reimportalo all'avvio. L'app NON finge di salvare.")
+    st.error("⚠️ REGISTRO NON PERSISTENTE: persistenza non configurata — i dati andranno persi al riavvio / ricaricamento. Configura Supabase nei Secrets (vedi GUIDA v7.8 qui sotto) oppure esporta il CSV dopo ogni sessione e reimportalo all'avvio. L'app NON finge di salvare.")
 # Risoluzione automatica dai risultati API
 if st.button("🔄 Risolvi pick conclusi dai risultati API", key="resolve_live"):
     _before_res = {r.get("key"): r.get("result") for r in st.session_state.live_picks}
@@ -3058,7 +3197,7 @@ if _flash:
     _fk, _fm = _flash
     (st.success if _fk == "success" else st.error)(_fm)
 st.markdown("#### 🤖 Quote automatiche da The Odds API")
-st.caption(f"Riferimento fisso dichiarato prima: bookmaker in priorità {', '.join(ODDS_BOOKMAKER_PRIORITY)} (primo che offre il mercato, mai la quota migliore tra tutti). Regioni {ODDS_REGIONS}, quote decimali, Serie A ({ODDS_SPORT_KEY}). Nessuna chiamata automatica al caricamento: solo con i pulsanti qui sotto. Limite sicurezza: massimo {ODDS_MAX_EVENT_CALLS_PER_CLICK} chiamate per-evento per clic. Le combo restano da inserire a mano. Le quote automatiche servono a misurare il modello, non garantiscono valore né profitti. Da v7.7.1: controllo scrivibilita Supabase prima delle chiamate API e compilati dichiarati solo dopo rilettura di verifica da Supabase.")
+st.caption(f"Riferimento fisso dichiarato prima: bookmaker in priorità {', '.join(ODDS_BOOKMAKER_PRIORITY)} (primo che offre l'esito, fallback per esito, mai la quota migliore tra tutti). Regioni {ODDS_REGIONS}, quote decimali. Copertura 5 campionati: " + " · ".join([f"{_lg} → {_sk}" for _lg, _sk in ODDS_SPORT_KEYS.items()]) + f". Una chiamata bulk per campionato con pick vuoti da compilare, mercati aggiuntivi per-evento solo dove servono, limite sicurezza: massimo {ODDS_MAX_EVENT_CALLS_PER_CLICK} chiamate per-evento per clic. Nessuna chiamata automatica al caricamento: solo con i pulsanti qui sotto. Le combo restano da inserire a mano. Le quote automatiche servono a misurare il modello, non garantiscono valore né profitti. Controllo scrivibilita Supabase prima delle chiamate API e compilati dichiarati solo dopo rilettura di verifica da Supabase.")
 _odds_key_present = bool(odds_api_key())
 if _odds_key_present:
     st.success("Quote automatiche configurate: ODDS_API_KEY presente nei Secrets (chiave non mostrata).")
@@ -3068,7 +3207,7 @@ def _auto_odds_candidate_sample(_mode):
     import datetime as _dtc
     _nowc = _dtc.datetime.now(_dtc.timezone.utc)
     for _r in st.session_state.live_picks:
-        if _r.get("result") != "In attesa" or "Serie A" not in str(_r.get("league") or ""):
+        if _r.get("result") != "In attesa" or odds_sport_key_for_league(_r.get("league")) is None:
             continue
         if _odds_is_combo(_r) or _odds_needed_api_market(_r.get("market_key")) is None:
             continue
@@ -3128,11 +3267,11 @@ _cOA, _cOB = st.columns(2)
 with _cOA:
     if st.button("Aggiorna quote automatiche", key="odds_update_real", disabled=not _odds_key_present):
         _run_auto_odds("real")
-    st.caption("Compila solo quote reali vuote di pick validi futuri non-combo, solo prima del calcio d'inizio. Non sovrascrive mai una quota manuale.")
+    st.caption("Tutti i 5 campionati mappati. Compila solo quote reali vuote di pick validi futuri non-combo, solo prima del calcio d'inizio. Non sovrascrive mai una quota manuale.")
 with _cOB:
     if st.button("Registra quote di chiusura", key="odds_update_closing", disabled=not _odds_key_present):
         _run_auto_odds("closing")
-    st.caption(f"Compila solo chiusure vuote per partite che iniziano entro le prossime {ODDS_CLOSING_WINDOW_HOURS} ore. Una quota presa giorni prima non è una chiusura.")
+    st.caption(f"Tutti i 5 campionati mappati. Compila solo chiusure vuote per partite che iniziano entro le prossime {ODDS_CLOSING_WINDOW_HOURS} ore. Una quota presa giorni prima non è una chiusura.")
 _rep_last = st.session_state.get("odds_last_report")
 if _rep_last:
     _mode_lab = "quote reali" if _rep_last.get("mode") == "real" else "quote di chiusura"
@@ -3159,7 +3298,7 @@ if _rep_last:
 # Combo senza quota sempre visibili
 _combo_pending = [r for r in st.session_state.live_picks if r.get("result") == "In attesa" and _odds_is_combo(r) and not r.get("odds_real")]
 if _combo_pending:
-    st.caption("Combo senza quota (da inserire a mano, non stimate): " + "; ".join([f"{str(r.get('match_datetime',''))[:10]} {r.get('home')} vs {r.get('away')} · {r.get('market_label')}" for r in _combo_pending]))
+    st.caption(f"Combo senza quota ({len(_combo_pending)}, da inserire a mano, non stimate): " + "; ".join([f"{str(r.get('match_datetime',''))[:10]} {odds_league_name(r.get('league'))} · {r.get('home')} vs {r.get('away')} · {r.get('market_label')}" for r in _combo_pending]))
 
 # --- Inserimento / modifica quota per un pick registrato ---
 st.markdown("#### ✏️ Inserisci / modifica quota reale e quota di chiusura")
@@ -3311,6 +3450,19 @@ if st.session_state.live_picks:
                         "Batte chiusura": (f"{_s.get('clv_beat_n',0)}/{_s.get('clv_n',0)} ({_fmt_pct(_s.get('clv_beat_pct'))})" if _s.get("clv_n") else "n/d (0 con chiusura)"),
                         "Campione": ("⚠️ troppo piccolo (<10): percentuali non affidabili" if _s.get("n", 0) < 10 else "ok (≥10)")})
     st.dataframe(_rows_g, hide_index=True, use_container_width=True)
+    st.markdown("##### Breakdown per campionato (solo pick validi risolti con quota in tempo per hit/ROI/CLV)")
+    st.caption("Denominatori: registrati = pick validi del campionato; con quota in tempo = quota reale non tardiva; risolti con quota in tempo (n) = denominatore di hit%, ROI e profitto; CLV medio denominatore = pick del campionato con chiusura inserita. Campione per lega piccolo (<10 risolti con quota in tempo): percentuali mostrate solo come conteggio, non come stime affidabili. Nessuna promessa di ROI positivo.")
+    _rows_lg = []
+    for _lg, _s in (_st.get("by_league") or {}).items():
+        _rows_lg.append({"Campionato": _lg, "Pick registrati validi": _s.get("n_registered_valid", 0),
+                         "Con quota in tempo": _s.get("n_with_odds_in_time", 0),
+                         "Risolti con quota in tempo (n)": _s.get("n", 0),
+                         "Hit %": _fmt_pct(_s.get("hit_pct")), "Prob. media calibrata %": _fmt_pct(_s.get("prob_pct")),
+                         "Profitto €": _s.get("profit", 0.0), "ROI %": _fmt_pct(_s.get("roi_pct")),
+                         "CLV medio %": _fmt_pct(_s.get("clv_mean_pct")),
+                         "Batte chiusura": (f"{_s.get('clv_beat_n',0)}/{_s.get('clv_n',0)} ({_fmt_pct(_s.get('clv_beat_pct'))})" if _s.get("clv_n") else "n/d (0 con chiusura)"),
+                         "Campione": ("⚠️ troppo piccolo (<10): percentuali non affidabili" if _s.get("n", 0) < 10 else "ok (≥10)")})
+    st.dataframe(_rows_lg, hide_index=True, use_container_width=True)
     if _st["by_market"]:
         st.markdown("##### Breakdown per singolo mercato (almeno 5 pick risolti)")
         st.dataframe(_st["by_market"], hide_index=True, use_container_width=True)
@@ -3324,7 +3476,7 @@ if st.session_state.live_picks:
     st.caption("Quote tardive (odds_late = True) sono escluse dall'analisi principale ma restano visibili qui. Per le combo, implied_prob = 1/quota (include aggio) se non hai inserito quote complete; con quote complete è de-vig.")
     # Export / Import CSV completo
     _csv_live = _pd4.DataFrame(st.session_state.live_picks).to_csv(index=False).encode("utf-8")
-    st.download_button("⬇️ Esporta registro test dal vivo (CSV completo)", _csv_live, "donny_live_test_v7.7.1.csv", "text/csv", use_container_width=True)
+    st.download_button("⬇️ Esporta registro test dal vivo (CSV completo)", _csv_live, "donny_live_test_v7.8.csv", "text/csv", use_container_width=True)
     _up_live = st.file_uploader("Importa registro test dal vivo (CSV completo)", type=["csv"], key="upload_live")
     if _up_live is not None:
         try:
@@ -3376,9 +3528,10 @@ else:
     st.info("Ancora nessun pick nel test dal vivo.")
 
 
-with st.expander("📖 GUIDA v7.7.1 — TEST DAL VIVO, persistenza Supabase, come leggere i numeri"):
+with st.expander("📖 GUIDA v7.8 — TEST DAL VIVO, persistenza Supabase, come leggere i numeri"):
     st.markdown(
-        "**Cosa è cambiato (v6.2 → v7.7.1)**\n"
+        "**Cosa è cambiato (v6.2 → v7.8)**\n"
+        "- **v7.8 (quote automatiche 5 campionati, modello invariato)**: copertura Serie A → soccer_italy_serie_a, Premier League → soccer_epl, La Liga → soccer_spain_la_liga, Bundesliga → soccer_germany_bundesliga, Ligue 1 → soccer_france_ligue_one, per quote reali e chiusure (entro 6 ore). Stesse regole v7.7.1: solo pulsante, regioni eu, priorita pinnacle → bet365 → betfair_ex_eu con fallback per esito, solo campi vuoti futuri non-combo, provenienza salvata, verifica con rilettura Supabase, niente crediti se schema non scrivibile. Una bulk per campionato con pick da compilare, per-evento solo mercati aggiuntivi, tetto 30 per-evento per clic. Dashboard con breakdown per campionato. Combo senza quota (11 nel registro espanso) sempre a mano. Nessuna colonna Supabase nuova: nessuno SQL da eseguire per la v7.8.\n"
         "- **v7.7.1 (fix persistenza quote, modello invariato)**: scrittura quote con PATCH solo campi quota e verifica dopo scrittura (rilettura da Supabase: compilati dichiarati solo se confermati); controllo scrivibilita Supabase prima delle chiamate The Odds API (niente crediti consumati a vuoto); auto-registrazione insert-only (una riga esistente non viene mai riscritta/azzerata al caricamento); fallback bookmaker per esito pinnacle → bet365 → betfair_ex_eu con elenco provati se nessuno offre l'esito. Se la policy UPDATE RLS manca, l'app lo dice e mostra lo SQL policy qui sotto invece di dichiarare successo.\n"
         "- **v7.7 (quote automatiche, modello invariato)**: pulsante Aggiorna quote automatiche da The Odds API (Serie A, regioni eu, bookmaker priorità pinnacle → bet365 → betfair_ex_eu, mai quota migliore) e pulsante separato Registra quote di chiusura (solo entro 6 ore dal calcio d'inizio). Compila solo campi vuoti, mai dopo il fischio per le quote reali, combo sempre a mano. Senza ODDS_API_KEY tutto come v7.6. Test partito il 24/12/2026: record esistenti non azzerati né duplicati.\n"
         "- **v7.6 (correzioni, modello invariato)**: niente partite già giocate tra le partite in programma né nel registro valido (pick registrati dopo il calcio d'inizio marcati Escluso — partita già giocata, fuori da ROI/CLV/conteggio 100); quota reale vuota di default con salvataggio bloccato se vuota o ≤ 1,00; dashboard con breakdown per gruppo, % che batte la chiusura con denominatore e niente None% a campione vuoto; guida Supabase completa qui sotto e supporto chiavi sb_publishable_. Test partito il 24/12/2026 con v7.5: i record esistenti non vengono azzerati né duplicati (stessa tabella, stessa chiave, stessi secrets).\n"
@@ -3396,7 +3549,7 @@ with st.expander("📖 GUIDA v7.7.1 — TEST DAL VIVO, persistenza Supabase, com
         "- **CLV**: non disponibile con football-data.co.uk (serve quota apertura + chiusura Pinnacle). Non mostriamo un CLV finto.\n"
         "\n**Passi per caricare e verificare**\n"
         "1. Scarica lo zip, sostituisci SOLO app.py (e GUIDA se presente) su GitHub in albertodeploy32/donny. Non caricare picks_log.csv: non è nello zip apposta.\n"
-        "2. Su Streamlit Cloud: Manage app → Reboot. Verifica in alto: deve dire v7.7.1.\n"
+        "2. Su Streamlit Cloud: Manage app → Reboot. Verifica in alto: deve dire v7.8.\n"
         "3. In sidebar: Carica quote reali → Esegui backtest 120 → Calibra per mercato → guarda Hit% vs Prob% e ROI.\n"
         "4. Prova Taratura soglie e Confronto esperimenti, ma non applicare nulla senza guardare il test out-of-sample.\n"
         "5. Controlla Storico pick: i pick di oggi devono esserci una sola volta anche se ricarichi.\n"
@@ -3404,7 +3557,7 @@ with st.expander("📖 GUIDA v7.7.1 — TEST DAL VIVO, persistenza Supabase, com
         "In questa chat non ho connessione a football-data.org né a football-data.co.uk, quindi NON ho potuto eseguire il backtest lungo con dati reali qui. Non ho inventato numeri. I numeri prima/dopo veri li vedi tu nell'app dopo aver caricato la v7.5, sullo stesso periodo: confronta Log-loss, 1X2%, Pick, Hit% vs Prob% e ROI tra v6.2 (senza calibrazione, senza quote) e v7.5 (con calibrazione + quote). Se la calibrazione non migliora Hit% vs Prob% sul test separato, disattivala (basta non premere Calibra). Se Riposo/Forma peggiorano, lasciali OFF."
     )
 
-    st.markdown("**Persistenza Supabase — configurazione completa (allineata a GUIDA_v7.7.1.md e supabase_live_picks.sql)**")
+    st.markdown("**Persistenza Supabase — configurazione completa (allineata a GUIDA_v7.8.md e supabase_live_picks.sql)**")
     st.markdown(
         "- **Secrets Streamlit Cloud** (Manage app → Settings → Secrets), nomi esatti: `SUPABASE_URL` e `SUPABASE_KEY`. Esempio:\n"
         "`SUPABASE_URL = \"https://TUO-PROGETTO.supabase.co\"`\n"
@@ -3449,13 +3602,14 @@ with st.expander("📖 GUIDA v7.7.1 — TEST DAL VIVO, persistenza Supabase, com
         language="sql",
     )
 
-    st.markdown("**Quote automatiche The Odds API (v7.7) — configurazione**")
+    st.markdown("**Quote automatiche The Odds API (v7.8, 5 campionati) — configurazione**")
     st.markdown(
-        "- Crea la chiave gratuita su **the-odds-api.com** (piano gratuito: **500 crediti al mese**; Donny ne consuma pochi perché chiama solo su pulsante esplicito, solo per pick validi futuri senza quota, bulk h2h/totals e mercati aggiuntivi per-evento solo dove servono, massimo 10 chiamate per-evento per clic).\n"
+        "- **Copertura v7.8**: Serie A → `soccer_italy_serie_a` · Premier League → `soccer_epl` · La Liga → `soccer_spain_la_liga` · Bundesliga → `soccer_germany_bundesliga` · Ligue 1 → `soccer_france_ligue_one`. Campionato senza mappatura: pick segnalato non abbinato con motivo esplicito, mai saltato in silenzio.\n"
+        "- Crea la chiave gratuita su **the-odds-api.com** (piano gratuito: **500 crediti al mese**; Donny chiama solo su pulsante esplicito, una bulk per campionato con pick vuoti da compilare (mercati h2h/totals solo se necessari), mercati aggiuntivi per-evento solo dove servono, massimo 30 chiamate per-evento per clic, nessun campionato chiamato se non ha pick vuoti).\n"
         "- Streamlit Cloud → Manage app → Settings → Secrets, aggiungi una riga: `ODDS_API_KEY = \"la-tua-chiave\"` (nome piatto, esattamente così). Mai chiave nel codice, su GitHub o in chat.\n"
         "- Senza `ODDS_API_KEY` l'app funziona come v7.6 e mostra: Quote automatiche non configurate. Inserimento manuale sempre disponibile e prioritario: l'automatico compila solo campi vuoti e non sovrascrive mai una quota manuale.\n"
-        "- Bookmaker riferimento fisso dichiarato: **pinnacle**, poi **bet365**, poi **betfair_ex_eu**; mai la quota migliore tra tutti. Ogni quota automatica registra fonte the-odds-api, bookmaker e data/ora recupero.\n"
-        "- Quote reali automatiche solo prima del calcio d'inizio. Chiusura automatica solo con pulsante Registra quote di chiusura e solo entro 6 ore dal calcio d'inizio. Combo: quota da inserire a mano, mai stimata o moltiplicata.\n"
+        "- Bookmaker riferimento fisso dichiarato: **pinnacle**, poi **bet365**, poi **betfair_ex_eu**, con fallback per esito (se pinnacle non offre l'esito prova bet365 poi betfair_ex_eu); mai la quota migliore tra tutti. Non abbinati elencati con campionato, partita, mercato e motivo, distinguendo partita non trovata da esito non offerto dai bookmaker provati (elenco). Ogni quota automatica registra fonte the-odds-api, bookmaker e data/ora recupero, ed e dichiarata salvata solo dopo rilettura da Supabase.\n"
+        "- Quote reali automatiche solo prima del calcio d'inizio, solo campi vuoti, mai sovrascrivere quote manuali. Chiusura automatica solo con pulsante Registra quote di chiusura, tutti i campionati, solo entro 6 ore dal calcio d'inizio. Combo (11 senza quota nel registro espanso a 43 pick): quota da inserire a mano, mai stimata o moltiplicata.\n"
         "- Crediti rimasti/usati mostrati dopo ogni aggiornamento dagli header x-requests-remaining / x-requests-used, se presenti. Le quote automatiche servono a misurare il modello, non garantiscono valore né profitti.\n"
         "- **Una tantum in Supabase**: esegui lo SQL qui sotto (colonne provenienza, idempotente) in SQL Editor. Se mancano, l'app lo dice, mostra lo SQL e non fa chiamate API per non perdere la provenienza."
     )
@@ -3469,4 +3623,4 @@ with st.expander("📖 GUIDA v7.7.1 — TEST DAL VIVO, persistenza Supabase, com
     )
     st.code(SUPABASE_RLS_SQL, language="sql")
 
-st.html('<div class="disclaimer">MODELLO STATISTICO. NESSUNA GARANZIA DI VINCITA. Donny è uno strumento di analisi, non un consiglio di gioco.<br>V7.7.1 · Dixon-Coles · Rating casa/trasferta separati · KL pick</div>')
+st.html('<div class="disclaimer">MODELLO STATISTICO. NESSUNA GARANZIA DI VINCITA. Donny è uno strumento di analisi, non un consiglio di gioco.<br>V7.8 · Dixon-Coles · Rating casa/trasferta separati · KL pick</div>')
